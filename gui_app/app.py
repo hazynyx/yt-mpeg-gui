@@ -1,6 +1,7 @@
 import os
 import sys
 import subprocess
+import shiboken6
 import yt_dlp
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -30,11 +31,22 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(980, 680)
         self.resize(1100, 740)
 
+        self.corner_widget = None
+        self.badge_ytdlp = None
+        self.badge_ffmpeg = None
+        self.startup_check_worker = None
+
         self.init_menu_bar()
         self.init_ui()
         self.apply_theme()
         self.log_startup_info()
         self.check_startup_updates()
+
+    def _is_widget_valid(self, widget):
+        try:
+            return widget is not None and shiboken6.isValid(widget)
+        except Exception:
+            return False
 
     def init_menu_bar(self):
         menubar = self.menuBar()
@@ -97,26 +109,26 @@ class MainWindow(QMainWindow):
         act_about.triggered.connect(self.show_about_dialog)
         help_menu.addAction(act_about)
 
-        # Right-aligned badges in menu bar
-        corner_widget = QWidget()
-        corner_layout = QHBoxLayout(corner_widget)
+        # Right-aligned badges in menu bar (properly parented to retain C++ lifecycle)
+        self.corner_widget = QWidget(menubar)
+        corner_layout = QHBoxLayout(self.corner_widget)
         corner_layout.setContentsMargins(0, 0, 10, 0)
         corner_layout.setSpacing(10)
 
         ytdlp_ver = getattr(yt_dlp, "__version__", None) or getattr(getattr(yt_dlp, "version", None), "__version__", "2026.08.19")
-        self.badge_ytdlp = QLabel(f"yt-dlp v{ytdlp_ver}")
+        self.badge_ytdlp = QLabel(f"yt-dlp v{ytdlp_ver}", self.corner_widget)
         self.badge_ytdlp.setObjectName("badgeVersion")
         self.badge_ytdlp.setCursor(Qt.CursorShape.PointingHandCursor)
         self.badge_ytdlp.mousePressEvent = lambda e: self.open_updater_dialog()
 
-        self.badge_ffmpeg = QLabel("FFmpeg: Checking...")
+        self.badge_ffmpeg = QLabel("FFmpeg: Checking...", self.corner_widget)
         self.badge_ffmpeg.setObjectName("badgeFfmpegReady")
         self.badge_ffmpeg.setCursor(Qt.CursorShape.PointingHandCursor)
         self.badge_ffmpeg.mousePressEvent = lambda e: self.open_updater_dialog()
 
         corner_layout.addWidget(self.badge_ytdlp)
         corner_layout.addWidget(self.badge_ffmpeg)
-        menubar.setCornerWidget(corner_widget, Qt.Corner.TopRightCorner)
+        menubar.setCornerWidget(self.corner_widget, Qt.Corner.TopRightCorner)
 
         self.update_ffmpeg_badge()
 
@@ -198,16 +210,21 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(1)
 
     def update_ffmpeg_badge(self):
-        custom = self.settings_mgr.get("custom_ffmpeg_path", "")
-        path = find_ffmpeg_binary(custom)
-        if path:
-            self.badge_ffmpeg.setText("FFmpeg: Ready (Integrated)")
-            self.badge_ffmpeg.setObjectName("badgeFfmpegReady")
-        else:
-            self.badge_ffmpeg.setText("FFmpeg: Not Found")
-            self.badge_ffmpeg.setObjectName("badgeFfmpegMissing")
-        self.badge_ffmpeg.style().unpolish(self.badge_ffmpeg)
-        self.badge_ffmpeg.style().polish(self.badge_ffmpeg)
+        if not self._is_widget_valid(self.badge_ffmpeg):
+            return
+        try:
+            custom = self.settings_mgr.get("custom_ffmpeg_path", "")
+            path = find_ffmpeg_binary(custom)
+            if path:
+                self.badge_ffmpeg.setText("FFmpeg: Ready (Integrated)")
+                self.badge_ffmpeg.setObjectName("badgeFfmpegReady")
+            else:
+                self.badge_ffmpeg.setText("FFmpeg: Not Found")
+                self.badge_ffmpeg.setObjectName("badgeFfmpegMissing")
+            self.badge_ffmpeg.style().unpolish(self.badge_ffmpeg)
+            self.badge_ffmpeg.style().polish(self.badge_ffmpeg)
+        except Exception:
+            pass
 
     def open_updater_dialog(self):
         dialog = UpdateDialog(self.settings_mgr, self)
@@ -226,10 +243,15 @@ class MainWindow(QMainWindow):
             self.startup_check_worker.start()
 
     def on_startup_check_finished(self, info: dict):
-        if info.get("ytdlp_update_needed"):
-            self.tab_logs.append_log("INFO", f"Newer yt-dlp available: v{info.get('ytdlp_latest')}")
-            self.badge_ytdlp.setText(f"yt-dlp v{info.get('ytdlp_current')} (Update Available)")
-            self.badge_ytdlp.setStyleSheet("background-color: #1e3a5f; color: #38bdf8; font-weight: 700; border: 1px solid #0284c7; padding: 3px 8px; border-radius: 3px;")
+        try:
+            if info.get("ytdlp_update_needed"):
+                if self._is_widget_valid(self.tab_logs):
+                    self.tab_logs.append_log("INFO", f"Newer yt-dlp available: v{info.get('ytdlp_latest')}")
+                if self._is_widget_valid(self.badge_ytdlp):
+                    self.badge_ytdlp.setText(f"yt-dlp v{info.get('ytdlp_current')} (Update Available)")
+                    self.badge_ytdlp.setStyleSheet("background-color: #1e3a5f; color: #38bdf8; font-weight: 700; border: 1px solid #0284c7; padding: 3px 8px; border-radius: 3px;")
+        except Exception:
+            pass
 
     def apply_theme(self, theme_name: str = None):
         stylesheet = get_app_stylesheet("cyan")
@@ -277,6 +299,15 @@ class MainWindow(QMainWindow):
             self.tab_logs.append_log("INFO", f"FFmpeg version info: {ver}")
         else:
             self.tab_logs.append_log("WARNING", "FFmpeg not detected!")
+
+    def closeEvent(self, event):
+        if hasattr(self, "startup_check_worker") and self.startup_check_worker and self.startup_check_worker.isRunning():
+            try:
+                self.startup_check_worker.check_finished.disconnect()
+            except Exception:
+                pass
+            self.startup_check_worker.quit()
+        event.accept()
 
 def main():
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
