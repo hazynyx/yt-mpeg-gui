@@ -24,12 +24,7 @@ fn scan_dir(dir: &Path, violations: &mut Vec<String>) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name == ".git"
-            || name == "target"
-            || name == "dist"
-            || name == "build"
-            || name == "gui_app"
-        {
+        if name == ".git" || name == "target" || name == "dist" || name == "build" {
             continue;
         }
         if path.is_dir() {

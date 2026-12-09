@@ -1,133 +1,125 @@
 <p align="center">
-  <img src="gui_app/assets/banner.png" alt="YT-DLP & FFmpeg GUI Studio Banner" width="100%">
+  <img src="assets/banner.png" alt="YT-DLP & FFmpeg GUI Studio Banner" width="100%">
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/License-GPL%203.0-blue.svg" alt="License: GPL 3.0">
-  <img src="https://img.shields.io/badge/Python-3.10%2B-blue?logo=python" alt="Python 3.10+">
-  <img src="https://img.shields.io/badge/Qt-PySide6-41CD52?logo=qt" alt="PySide6">
-  <img src="https://img.shields.io/badge/yt--dlp-2026.08.19-red?logo=youtube" alt="yt-dlp">
-  <img src="https://img.shields.io/badge/FFmpeg-Integrated-green?logo=ffmpeg" alt="FFmpeg">
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?logo=windows" alt="Platform">
+  <img src="https://img.shields.io/badge/Rust-2021-orange?logo=rust" alt="Rust">
+  <img src="https://img.shields.io/badge/UI-eframe%20%2F%20egui-38bdf8" alt="eframe / egui">
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0078D6" alt="Platform: Windows | Linux">
 </p>
 
-<h1 align="center">⚡ YT-DLP & FFmpeg GUI Studio (<code>yt-mpeg-gui</code>)</h1>
+<h1 align="center">YT-DLP & FFmpeg GUI Studio (<code>yt-mpeg-gui</code>)</h1>
 
 <p align="center">
-  <b>The Ultimate Standalone Desktop Media Downloader and Transcoder for Windows.</b><br>
-  DOWNLOAD. EXTRACT. CONVERT. ENJOY.
+  <b>Cross-Platform Native Rust Desktop Media Downloader and Processor for Windows and Linux.</b><br>
+  DOWNLOAD. EXTRACT. CONVERT. UPDATE.
 </p>
 
 ---
 
-## 🌟 Key Features
+## Key Features
 
-- 🎥 **Universal Media Downloader**: Supports YouTube, TikTok, Instagram, Twitter/X, Reddit, Twitch, Vimeo, Facebook, and 1000+ websites.
-- ⚡ **Integrated High-Speed FFmpeg**: Bundles full codec-packed `ffmpeg.exe` for stream demuxing, audio-video merging, thumbnail embedding, and fast format conversion.
-- ⏸️ **Live Pause & Resume**: Pause and unpause active downloads on the fly without network timeouts or losing downloaded chunks.
-- 🔄 **1-Click Engine Auto-Updater**: In-app background update engine that queries official GitHub releases for both **yt-dlp** and **FFmpeg**.
-- 🔍 **Instant Media Inspection**: Live thumbnail preview, channel details, duration, view count, and available stream resolutions before downloading.
-- 📦 **Rich Format & Quality Controls**:
-  - **Video + Audio**: Best Quality (auto-merged), 4K Ultra HD (2160p), 2K Quad HD (1440p), 1080p FHD, 720p HD, 480p SD, 360p.
-  - **Containers**: MP4 (Universal), MKV (Matroska), WEBM, AVI, MOV.
-  - **Audio Extraction**: Lossless FLAC, WAV, MP3 (320kbps / 256kbps / 192kbps / 128kbps), M4A (AAC), OPUS.
-- 📋 **Batch Queue Manager**: Bulk URL importer supporting multi-line paste with individual progress tracking, pause, resume, and bulk management.
-- 💬 **Subtitles & Metadata**: Embed subtitles or export standalone `.srt`/`.vtt` files, embed video thumbnails into media files, and embed chapter markers.
-- 🛡️ **SponsorBlock Integration**: Automatically remove sponsor segments, intros, outros, and self-promos.
-- 🍪 **Cookie & Authentication Support**: Extract cookies directly from installed browsers (Chrome, Edge, Firefox, Brave, Opera, Vivaldi) or custom `cookies.txt` files for private / member-only / age-restricted content.
-- 🌐 **Network & Performance**: Download rate limiting, concurrent fragment multi-threading, and custom proxy support (HTTP/HTTPS/SOCKS5).
-- 📁 **Download History**: Integrated history browser with quick "Play File" and "Show in Folder" shortcuts.
-- 📜 **Live Diagnostics Console**: Real-time colored yt-dlp & FFmpeg log viewer.
-
----
-
-## 📦 Download Standalone Executable (.exe)
-
-Pre-built portable packages are available under [GitHub Releases](https://github.com/hazynyx/yt-mpeg-gui/releases):
-
-1. Download **`yt-dlp-gui-windows-x64.zip`** from the latest release.
-2. Extract the ZIP to any folder.
-3. Launch **`yt-dlp-gui.exe`** — no Python or FFmpeg installation required!
+- **Pure Native Rust Desktop UI (`eframe`/`egui`)**: Single lightweight executable with zero Python, Node, or WebView runtime overhead and three selectable dark accent themes (`Dark Cyan`, `Dark Purple`, `Dark Emerald`).
+- **Unified & Individual Update System**:
+  - **yt-dlp** (`yt-dlp/yt-dlp` GitHub Releases) with SHA-256 verification via `SHA2-256SUMS`.
+  - **FFmpeg & FFprobe** (`yt-dlp/FFmpeg-Builds` GitHub Releases) with checksum verification and manifest-backed build date tracking.
+  - **Self-Updating App Binary** (`hazynyx/yt-mpeg-gui` GitHub Releases) with semantic version checks, archive checksum verification, and safe in-place replacement for Windows and Linux.
+  - Update each component independently or click **Update All Outdated** at once.
+  - Engines are stored persistently in `~/.yt-mpeg-gui/bin/` (single source of truth, or override with a custom FFmpeg path in Settings).
+- **Universal Media Downloader**: Supports YouTube, TikTok, Instagram, X/Twitter, Reddit, Twitch, Vimeo, Facebook, and 1000+ extractors supported by `yt-dlp`.
+- **Media Inspection & Playlist Control**: Live thumbnail preview, uploader, duration, view count, deduplicated detected resolutions, and explicit **Single Video vs. Entire Playlist** selection.
+- **Video & Audio Modes**:
+  - **Video**: `Best`, `2160p`, `1440p`, `1080p`, `720p`, `480p`, `360p` into `MP4`, `MKV`, `WEBM`, `AVI`, or `MOV`.
+  - **Audio Extraction**: `MP3`, `M4A (AAC)`, `FLAC`, `WAV`, `OPUS`, `AAC` at `320k`, `256k`, `192k`, or `128k`.
+- **Live Pause, Resume & Cancel**: Process-tree suspension and resumption (`SuspendThread`/`ResumeThread` on Windows, `SIGSTOP`/`SIGCONT` on Linux) plus `--continue` support.
+- **Batch Queue Manager**: Multi-line bulk URL importer, unique task-ID tracking (duplicate URLs supported cleanly), item reordering, retry, pause/resume/cancel, and "continue queue on error" control.
+- **Subtitles, Metadata & SponsorBlock**: Embed thumbnails, metadata tags, chapter markers, subtitles (manual or auto-generated, embedded or external `.srt`/`.vtt`), and granular SponsorBlock category removal.
+- **Authentication, Network & Diagnostics**: Browser cookie extraction (`chrome`, `firefox`, `edge`, `brave`, `opera`, `vivaldi`), custom `cookies.txt`, rate limiting, concurrent fragments, proxy support, extra `yt-dlp` arguments, 200-entry persistent history (`~/.yt-mpeg-gui/history.json`), and a filterable live log console with export.
 
 ---
 
-## 🚀 Running from Source
+## Pre-Built Releases (Windows & Linux)
 
-### Requirements
-- Python 3.10+
-- PySide6, yt-dlp, Pillow, requests
+Download the slim platform package from [GitHub Releases](https://github.com/hazynyx/yt-mpeg-gui/releases):
 
-### Installation
+- **Windows (`x86_64`)**: `yt-mpeg-gui-windows-x86_64.zip` -> extract and run `yt-mpeg-gui.exe`.
+- **Linux (`x86_64`)**: `yt-mpeg-gui-linux-x86_64.tar.gz` -> extract and run `./yt-mpeg-gui`.
+
+On first launch, open **Updates / About** (or click the top-bar status badges) to install `yt-dlp` and `FFmpeg` directly into `~/.yt-mpeg-gui/bin/`.
+
+---
+
+## Building from Source
+
+### Prerequisites
+
+- Rust toolchain (`rustc` / `cargo` 1.80+ recommended)
+- **Linux additional system packages** (Ubuntu/Debian):
+  ```bash
+  sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev \
+    libegl1-mesa-dev libgl1-mesa-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+    libfontconfig1-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev pkg-config
+  ```
+
+### Build & Run
 
 ```bash
-# 1. Clone repository
 git clone https://github.com/hazynyx/yt-mpeg-gui.git
 cd yt-mpeg-gui
 
-# 2. Install dependencies
-pip install -r requirements.txt
+# Run tests (includes zero-emoji policy verification)
+cargo test --all-targets
 
-# 3. Launch application
-python main.py
+# Build release binary
+cargo build --release
+
+# Launch
+cargo run --release
 ```
 
 ---
 
-## 🔨 Building Standalone Executable (.exe)
+## Project Structure
 
-To compile a standalone Windows executable that packages the Python app, PySide6, `yt-dlp`, and `ffmpeg.exe`:
-
-```bash
-# 1. Build executable
-python build_exe.py
-
-# 2. (Optional) Create ready-to-upload ZIP for GitHub Releases
-python package_release.py
-```
-
-The compiled application is generated in `dist/yt-dlp-gui/`, and the zip archive is saved to `dist/yt-dlp-gui-windows-x64.zip`.
-
----
-
-## 📁 Project Structure
-
-```
+```text
 yt-mpeg-gui/
-├── gui_app/
-│   ├── __init__.py
-│   ├── app.py                # Main window & application lifecycle
-│   ├── assets/               # High-res logos, banner & icons (.png, .ico)
-│   ├── assets_manager.py     # Vector icon & UI asset provider
-│   ├── engine.py             # Asynchronous yt-dlp & FFmpeg download worker
-│   ├── ffmpeg_finder.py      # Binary locator for bundled & user FFmpeg
-│   ├── settings_manager.py   # Persistent JSON config & history storage
-│   ├── styles.py             # Modern Glassmorphic Dark stylesheet
-│   ├── updater.py            # Automated GitHub engine updater & modal
-│   └── widgets/
-│       ├── __init__.py
-│       ├── downloader_tab.py # Single URL analyzer & downloader
-│       ├── queue_tab.py      # Batch URL downloader
-│       ├── history_tab.py    # Download history manager
-│       ├── settings_tab.py   # Comprehensive configuration panel
-│       └── logs_tab.py       # Live diagnostics console
-├── build_exe.py              # PyInstaller build automation script
-├── package_release.py        # Release zip packager for GitHub Releases
-├── main.py                   # Root entry launcher
-├── requirements.txt          # Python dependencies
-├── LICENSE                   # GNU GPL-3.0 License
-└── .gitignore                # Git exclusions
+├── assets/                   # Embedded app icon, logo, and banner
+├── src/
+│   ├── main.rs               # Native eframe entry point
+│   ├── app.rs                # Main application state, navigation, and event loop
+│   ├── config.rs             # Backwards-compatible config.json, history.json, and manifest
+│   ├── paths.rs              # Cross-platform binary locator (~/.yt-mpeg-gui/bin/) & OS openers
+│   ├── process_ctrl.rs       # Cross-platform child process pause/resume/termination
+│   ├── ytdlp.rs              # Argument builder, metadata JSON parser, and download worker
+│   ├── updater.rs            # GitHub release checker, SHA-256 verifier, and self-updater
+│   ├── theme.rs              # Dark Cyan, Dark Purple, and Dark Emerald theme palettes
+│   ├── icons.rs              # Crisp egui vector icon renderer and asset decoder
+│   └── ui/
+│       ├── mod.rs            # Shared widgets and formatting helpers
+│       ├── downloader.rs     # Downloader tab
+│       ├── queue.rs          # Batch Queue tab
+│       ├── history.rs        # Download History tab
+│       ├── settings.rs       # Settings tab
+│       ├── logs.rs           # Live Diagnostics Console tab
+│       └── updater.rs        # Unified Updates & About tab
+├── tests/
+│   └── zero_emoji.rs         # Automated check enforcing zero emojis across source & docs
+├── .github/workflows/
+│   ├── ci.yml                # Automated formatting, clippy, and tests on Windows & Linux
+│   └── release.yml           # Automated Windows & Linux release packaging and checksums
+├── build.rs                  # Windows executable icon resource embedding
+├── Cargo.toml
+├── Cargo.lock
+└── LICENSE                   # GNU GPL-3.0 License
 ```
 
 ---
 
-## 📄 License & Legal Notice
+## License & Third-Party Notices
 
-This project is open-source software licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See the [LICENSE](LICENSE) file for complete terms and conditions.
+This project is open-source software licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for full terms.
 
-### Third-Party Software & Attributions
-- **FFmpeg**: The core FFmpeg codebase is licensed under LGPL v2.1+. However, the binary distributed and bundled with this application is built with `--enable-gpl` and `--enable-version3` (including high-efficiency encoders like `x264` and `x265`), making the distributed executable subject to the **GNU GPL v3.0**. FFmpeg is a trademark of Fabrice Bellard. ([ffmpeg.org](https://ffmpeg.org))
-- **yt-dlp**: Dedicated to the public domain under **The Unlicense**. ([github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp))
-- **PySide6 / Qt6**: The official Python Qt bindings, licensed under the **GNU LGPL v3.0**. ([qt.io](https://www.qt.io))
-- **Pillow**: Python Imaging Library, licensed under the **HPND License**. ([python-pillow.org](https://python-pillow.org))
-- **Requests & Urllib3**: HTTP libraries, licensed under the **Apache License 2.0**.
-
+- **FFmpeg**: Core FFmpeg is LGPL v2.1+; the GPL builds fetched from `yt-dlp/FFmpeg-Builds` are distributed under **GNU GPL v3.0**. FFmpeg is a trademark of Fabrice Bellard ([ffmpeg.org](https://ffmpeg.org)).
+- **yt-dlp**: Dedicated to the public domain under **The Unlicense** ([github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp)).
+- **eframe / egui**: Dual-licensed under **MIT / Apache-2.0**.
