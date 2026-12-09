@@ -1,3 +1,7 @@
+# Rust build artifacts (keep Cargo.lock tracked)
+/target/
+**/*.rs.bk
+
 # Binaries (GitHub 100MB file limit)
 *.exe
 *.dll
@@ -7,19 +11,6 @@
 # External large source folders
 FFmpeg-master/
 yt-dlp-2026.08.19/
-
-# Python & PyInstaller
-__pycache__/
-*.py[cod]
-*$py.class
-*.spec
-build/
-dist/
-.env
-.venv/
-env/
-venv/
-*.egg-info/
 
 # App temporary/history data
 *.log
