@@ -740,36 +740,7 @@ impl eframe::App for YtMpegApp {
             });
 
         // Bottom Status Bar
-        egui::TopBottomPanel::bottom("bottom_status_panel")
-            .frame(
-                egui::Frame::new()
-                    .fill(p.bg_header)
-                    .stroke(egui::Stroke::new(1.0_f32, p.border))
-                    .inner_margin(egui::Margin::symmetric(14, 6)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(&self.status_bar_text)
-                            .size(11.5)
-                            .color(p.text_muted),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("{:.1}%", self.status_bar_progress * 100.0))
-                                .size(11.5)
-                                .strong()
-                                .color(p.text_primary),
-                        );
-                        themed_progress_bar(ui, self.status_bar_progress, 136.0, 11.0, None, &p);
-                        ui.label(
-                            RichText::new("Total Progress:")
-                                .size(11.5)
-                                .color(p.text_muted),
-                        );
-                    });
-                });
-            });
+        render_bottom_status_bar(ctx, &self.status_bar_text, self.status_bar_progress, &p);
 
         // Central View
         egui::CentralPanel::default()
@@ -1057,4 +1028,85 @@ fn nav_tab_button(
         ui.painter().galley(text_pos, galley, fg);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn render_bottom_status_bar(
+    ctx: &egui::Context,
+    status_text: &str,
+    progress: f32,
+    p: &ThemePalette,
+) -> egui::Rect {
+    let mut bar_rect = egui::Rect::NOTHING;
+    egui::TopBottomPanel::bottom("bottom_status_panel")
+        .frame(
+            egui::Frame::new()
+                .fill(p.bg_header)
+                .stroke(egui::Stroke::new(1.0_f32, p.border))
+                .inner_margin(egui::Margin::symmetric(14, 6)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let left_max_w = (ui.available_width() - 270.0).max(120.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(left_max_w, 0.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(status_text).size(11.5).color(p.text_muted),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{:.1}%", progress * 100.0))
+                            .size(11.5)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    bar_rect = themed_progress_bar(ui, progress, 136.0, 11.0, None, p).rect;
+                    ui.label(
+                        RichText::new("Total Progress:")
+                            .size(11.5)
+                            .color(p.text_muted),
+                    );
+                });
+            });
+        });
+    bar_rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ThemeAccent;
+
+    #[test]
+    fn bottom_status_bar_truncates_long_text_and_keeps_progress_bar_visible() {
+        let ctx = egui::Context::default();
+        let palette = apply_theme(&ctx, ThemeAccent::DarkPurple);
+        let long_status = format!("Downloading: {}", "LongTitleSegment_".repeat(16));
+        let mut bar_rect = egui::Rect::NOTHING;
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(920.0, 640.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            bar_rect = render_bottom_status_bar(ctx, &long_status, 0.35, &palette);
+        });
+
+        assert!((bar_rect.width() - 136.0).abs() < 0.5);
+        assert!((bar_rect.height() - 11.0).abs() < 0.5);
+        assert!(
+            bar_rect.right() < 920.0,
+            "progress bar pushed off-screen: {:?}",
+            bar_rect
+        );
+    }
 }
