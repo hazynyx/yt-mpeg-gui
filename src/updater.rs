@@ -9,7 +9,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -20,6 +20,7 @@ pub const FFMPEG_LATEST_API: &str =
     "https://api.github.com/repos/yt-dlp/FFmpeg-Builds/releases/latest";
 pub const APP_LATEST_API: &str = "https://api.github.com/repos/hazynyx/yt-mpeg-gui/releases/latest";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+static SELF_UPDATE_TARGET_EXE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateComponent {
@@ -444,21 +445,21 @@ pub fn check_all_updates(storage: &StorageManager, custom_ffmpeg_path: &str) -> 
         Ok(rel) => {
             let latest = normalize_version_tag(&rel.tag_name);
             snap.app.published_at = rel.published_at.clone();
-            if is_version_newer(APP_VERSION, &latest) {
-                if let Some(asset) = rel.assets.iter().find(|a| is_matching_app_asset(&a.name)) {
-                    snap.app.latest_version = latest;
-                    snap.app.download_url = asset.browser_download_url.clone();
-                    snap.app.asset_name = asset.name.clone();
-                    snap.app.checksum_url = rel
-                        .assets
-                        .iter()
-                        .find(|a| {
-                            let l = a.name.to_ascii_lowercase();
-                            l == "checksums.txt" || l.ends_with(".sha256")
-                        })
-                        .map(|a| a.browser_download_url.clone());
-                    snap.app.update_available = true;
-                }
+            if !latest.is_empty() {
+                snap.app.latest_version = latest.clone();
+            }
+            if let Some(asset) = rel.assets.iter().find(|a| is_matching_app_asset(&a.name)) {
+                snap.app.download_url = asset.browser_download_url.clone();
+                snap.app.asset_name = asset.name.clone();
+                snap.app.checksum_url = rel
+                    .assets
+                    .iter()
+                    .find(|a| {
+                        let l = a.name.to_ascii_lowercase();
+                        l == "checksums.txt" || l.ends_with(".sha256")
+                    })
+                    .map(|a| a.browser_download_url.clone());
+                snap.app.update_available = is_version_newer(APP_VERSION, &latest);
             }
         }
         Err(e) => {
@@ -607,7 +608,12 @@ fn fetch_expected_sha256(
     let body = resp
         .text()
         .map_err(|e| format!("Failed to read checksum text: {e}"))?;
-    Ok(parse_sha256_sums(&body, asset_name))
+    match parse_sha256_sums(&body, asset_name) {
+        Some(hash) => Ok(Some(hash)),
+        None => Err(format!(
+            "Checksum manifest did not contain an entry for {asset_name}"
+        )),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1071,6 +1077,9 @@ fn update_app_binary(
         let _ = fs::remove_file(&staged_exe);
     }
     let _ = ensure_executable(&current_exe);
+    if let Ok(mut guard) = SELF_UPDATE_TARGET_EXE.lock() {
+        *guard = Some(current_exe.clone());
+    }
     #[cfg(unix)]
     {
         let _ = fs::remove_file(&old_exe);
@@ -1184,9 +1193,36 @@ pub fn cleanup_old_self_update_file() {
     }
 }
 
+pub fn resolve_relaunch_exe_path(raw_exe: &Path) -> PathBuf {
+    let s = raw_exe.to_string_lossy();
+    let stripped = s.strip_suffix(" (deleted)").unwrap_or(&s);
+    let p = PathBuf::from(stripped);
+    if p.extension().and_then(|e| e.to_str()) == Some("old") {
+        if cfg!(target_os = "windows") {
+            let candidate = p.with_extension("exe");
+            if candidate.is_file() {
+                return candidate;
+            }
+        } else {
+            let candidate = p.with_extension("");
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    p
+}
+
 pub fn relaunch_self_and_exit() -> Result<(), String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("Failed to locate executable for relaunch: {e}"))?;
+    let remembered = SELF_UPDATE_TARGET_EXE.lock().ok().and_then(|g| g.clone());
+    let exe = match remembered {
+        Some(p) if p.is_file() => p,
+        _ => {
+            let raw = std::env::current_exe()
+                .map_err(|e| format!("Failed to locate executable for relaunch: {e}"))?;
+            resolve_relaunch_exe_path(&raw)
+        }
+    };
     std::process::Command::new(&exe)
         .spawn()
         .map_err(|e| format!("Failed to relaunch {}: {e}", exe.display()))?;
@@ -1288,5 +1324,26 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  ./ffmpeg-maste
             snap.outdated_components(),
             vec![UpdateComponent::Ffmpeg, UpdateComponent::App]
         );
+    }
+
+    #[test]
+    fn resolve_relaunch_exe_path_handles_linux_deleted_old_suffix() {
+        let base = std::env::temp_dir().join(format!("yt_mpeg_relaunch_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let real_bin = if cfg!(target_os = "windows") {
+            base.join("yt-mpeg-gui.exe")
+        } else {
+            base.join("yt-mpeg-gui")
+        };
+        fs::write(&real_bin, b"bin").unwrap();
+
+        let deleted_old = base.join("yt-mpeg-gui.old (deleted)");
+        assert_eq!(resolve_relaunch_exe_path(&deleted_old), real_bin);
+
+        let just_old = base.join("yt-mpeg-gui.old");
+        assert_eq!(resolve_relaunch_exe_path(&just_old), real_bin);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
