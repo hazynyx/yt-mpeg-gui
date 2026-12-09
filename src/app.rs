@@ -1,0 +1,1057 @@
+use crate::config::{AppConfig, StorageManager};
+use crate::icons::{
+    load_color_image_from_bytes, load_texture_from_bytes, paint_icon, VectorIcon, BANNER_BYTES,
+    LOGO_PNG_BYTES,
+};
+use crate::paths::{
+    find_ffmpeg_binary, find_ytdlp_binary, open_path_in_os, parse_ffmpeg_short_version,
+    query_ffmpeg_version, query_ytdlp_version,
+};
+use crate::theme::{apply_theme, ThemePalette};
+use crate::ui::downloader::{render_downloader_tab, DownloaderAction, DownloaderState};
+use crate::ui::history::{render_history_tab, HistoryAction, HistoryState};
+use crate::ui::logs::{render_logs_tab, LogsState};
+use crate::ui::queue::{render_queue_tab, QueueAction, QueueItemStatus, QueueState};
+use crate::ui::settings::{render_settings_tab, SettingsAction, SettingsState};
+use crate::ui::updater::{render_updater_tab, UpdaterAction, UpdaterState};
+use crate::ui::{clickable_badge, icon_button};
+use crate::updater::{
+    cleanup_old_self_update_file, spawn_check_updates, spawn_update_components, UpdateComponent,
+    UpdaterEvent, APP_VERSION,
+};
+use crate::ytdlp::{spawn_analyze_worker, spawn_download_worker, EngineEvent, WorkerControl};
+use egui::{Color32, ColorImage, RichText, TextureHandle, TextureOptions, Vec2};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveTab {
+    Downloader,
+    Queue,
+    History,
+    Settings,
+    Logs,
+    Updates,
+}
+
+impl ActiveTab {
+    fn label(&self) -> &'static str {
+        match self {
+            ActiveTab::Downloader => "Downloader",
+            ActiveTab::Queue => "Batch Queue",
+            ActiveTab::History => "History",
+            ActiveTab::Settings => "Settings",
+            ActiveTab::Logs => "Logs",
+            ActiveTab::Updates => "Updates / About",
+        }
+    }
+
+    fn icon(&self) -> VectorIcon {
+        match self {
+            ActiveTab::Downloader => VectorIcon::Download,
+            ActiveTab::Queue => VectorIcon::Queue,
+            ActiveTab::History => VectorIcon::History,
+            ActiveTab::Settings => VectorIcon::Settings,
+            ActiveTab::Logs => VectorIcon::Logs,
+            ActiveTab::Updates => VectorIcon::Refresh,
+        }
+    }
+
+    fn all() -> &'static [ActiveTab] {
+        &[
+            ActiveTab::Downloader,
+            ActiveTab::Queue,
+            ActiveTab::History,
+            ActiveTab::Settings,
+            ActiveTab::Logs,
+            ActiveTab::Updates,
+        ]
+    }
+}
+
+enum AuxEvent {
+    ThumbnailReady {
+        url: String,
+        image: ColorImage,
+    },
+    LocalEngineProbe {
+        ytdlp_ver: Option<String>,
+        ffmpeg_ver: Option<String>,
+        ffmpeg_path: Option<String>,
+    },
+}
+
+pub struct YtMpegApp {
+    storage: StorageManager,
+    config: AppConfig,
+    palette: ThemePalette,
+    active_tab: ActiveTab,
+
+    logo_texture: Option<TextureHandle>,
+
+    downloader: DownloaderState,
+    queue: QueueState,
+    history: HistoryState,
+    settings: SettingsState,
+    logs: LogsState,
+    updater: UpdaterState,
+
+    ytdlp_badge_ver: String,
+    ffmpeg_badge_ready: bool,
+    ffmpeg_badge_label: String,
+
+    status_bar_text: String,
+    status_bar_progress: f32,
+
+    single_ctrl: Option<WorkerControl>,
+    queue_ctrl: Option<WorkerControl>,
+    updater_cancel: Arc<AtomicBool>,
+
+    single_tx: Sender<EngineEvent>,
+    single_rx: Receiver<EngineEvent>,
+    queue_tx: Sender<EngineEvent>,
+    queue_rx: Receiver<EngineEvent>,
+    updater_tx: Sender<UpdaterEvent>,
+    updater_rx: Receiver<UpdaterEvent>,
+    aux_tx: Sender<AuxEvent>,
+    aux_rx: Receiver<AuxEvent>,
+}
+
+impl YtMpegApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        cleanup_old_self_update_file();
+
+        let storage = StorageManager::default_location().unwrap_or_else(|_| {
+            StorageManager::new(std::env::temp_dir().join("yt-mpeg-gui"))
+                .expect("Failed to initialize fallback storage")
+        });
+        let config = storage.load_config();
+        let history_items = storage.load_history();
+        let palette = apply_theme(&cc.egui_ctx, config.theme_accent());
+
+        let logo_texture = load_texture_from_bytes(&cc.egui_ctx, "app_logo", LOGO_PNG_BYTES);
+        let banner_texture = load_texture_from_bytes(&cc.egui_ctx, "app_banner", BANNER_BYTES);
+
+        let (single_tx, single_rx) = mpsc::channel();
+        let (queue_tx, queue_rx) = mpsc::channel();
+        let (updater_tx, updater_rx) = mpsc::channel();
+        let (aux_tx, aux_rx) = mpsc::channel();
+
+        let mut logs = LogsState::default();
+        logs.push(
+            "INFO",
+            format!("Starting YT-DLP & FFmpeg GUI Studio v{APP_VERSION}..."),
+        );
+
+        let downloader = DownloaderState::from_config(&config);
+        let queue = QueueState::new(config.continue_queue_on_error);
+        let history = HistoryState {
+            items: history_items,
+            ..Default::default()
+        };
+        let settings = SettingsState::new(config.clone());
+        let mut updater = UpdaterState::new(config.check_updates_startup);
+        updater.banner_texture = banner_texture;
+
+        let mut app = Self {
+            storage,
+            config,
+            palette,
+            active_tab: ActiveTab::Downloader,
+            logo_texture,
+            downloader,
+            queue,
+            history,
+            settings,
+            logs,
+            updater,
+            ytdlp_badge_ver: "Checking...".to_string(),
+            ffmpeg_badge_ready: false,
+            ffmpeg_badge_label: "FFmpeg: Checking...".to_string(),
+            status_bar_text: "Ready.".to_string(),
+            status_bar_progress: 0.0,
+            single_ctrl: None,
+            queue_ctrl: None,
+            updater_cancel: Arc::new(AtomicBool::new(false)),
+            single_tx,
+            single_rx,
+            queue_tx,
+            queue_rx,
+            updater_tx,
+            updater_rx,
+            aux_tx,
+            aux_rx,
+        };
+
+        app.spawn_local_engine_probe();
+        if app.config.check_updates_startup {
+            app.trigger_update_check();
+        }
+        app
+    }
+
+    fn spawn_local_engine_probe(&self) {
+        let tx = self.aux_tx.clone();
+        let custom_ff = self.config.custom_ffmpeg_path.clone();
+        std::thread::spawn(move || {
+            let yt_ver = find_ytdlp_binary().and_then(|p| query_ytdlp_version(&p).ok());
+            let ff_path = find_ffmpeg_binary(Some(&custom_ff));
+            let ff_ver = ff_path
+                .as_ref()
+                .and_then(|p| query_ffmpeg_version(p).ok())
+                .map(|line| parse_ffmpeg_short_version(&line));
+            let ff_path_str = ff_path.map(|p| p.to_string_lossy().into_owned());
+            let _ = tx.send(AuxEvent::LocalEngineProbe {
+                ytdlp_ver: yt_ver,
+                ffmpeg_ver: ff_ver,
+                ffmpeg_path: ff_path_str,
+            });
+        });
+    }
+
+    fn trigger_update_check(&mut self) {
+        if self.updater.is_checking {
+            return;
+        }
+        self.updater.is_checking = true;
+        spawn_check_updates(
+            self.storage.clone(),
+            self.config.custom_ffmpeg_path.clone(),
+            self.updater_tx.clone(),
+        );
+    }
+
+    fn spawn_thumbnail_fetch(&mut self, url: &str) {
+        if url.trim().is_empty() {
+            self.downloader.thumbnail_texture = None;
+            self.downloader.thumbnail_loading_url.clear();
+            return;
+        }
+        self.downloader.thumbnail_loading_url = url.to_string();
+        let url_owned = url.to_string();
+        let tx = self.aux_tx.clone();
+        std::thread::spawn(move || {
+            let client = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(8))
+                .build();
+            if let Ok(c) = client {
+                if let Ok(resp) = c.get(&url_owned).send() {
+                    if resp.status().is_success() {
+                        if let Ok(bytes) = resp.bytes() {
+                            if let Ok(img) = load_color_image_from_bytes(&bytes) {
+                                let _ = tx.send(AuxEvent::ThumbnailReady {
+                                    url: url_owned,
+                                    image: img,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn poll_channels(&mut self, ctx: &egui::Context) {
+        while let Ok(ev) = self.aux_rx.try_recv() {
+            match ev {
+                AuxEvent::ThumbnailReady { url, image } => {
+                    if self.downloader.thumbnail_loading_url == url {
+                        let tex =
+                            ctx.load_texture(format!("thumb_{url}"), image, TextureOptions::LINEAR);
+                        self.downloader.thumbnail_texture = Some(tex);
+                        self.downloader.thumbnail_loading_url.clear();
+                    }
+                }
+                AuxEvent::LocalEngineProbe {
+                    ytdlp_ver,
+                    ffmpeg_ver,
+                    ffmpeg_path,
+                } => {
+                    if let Some(ref v) = ytdlp_ver {
+                        self.ytdlp_badge_ver = format!("v{v}");
+                        self.updater.snapshot.ytdlp.installed_version = v.clone();
+                        self.updater.snapshot.ytdlp.is_missing = false;
+                        self.logs.push("INFO", format!("yt-dlp located: v{v}"));
+                    } else {
+                        self.ytdlp_badge_ver = "Missing".to_string();
+                        self.updater.snapshot.ytdlp.installed_version = "Not Found".to_string();
+                        self.updater.snapshot.ytdlp.is_missing = true;
+                        self.logs.push(
+                            "WARNING",
+                            "yt-dlp binary not found. Open Updates / About to install.",
+                        );
+                    }
+
+                    if let (Some(ver), Some(path)) = (ffmpeg_ver, ffmpeg_path) {
+                        self.ffmpeg_badge_ready = true;
+                        self.ffmpeg_badge_label = "FFmpeg: Ready".to_string();
+                        self.updater.snapshot.ffmpeg.installed_version = ver.clone();
+                        self.updater.snapshot.ffmpeg.is_missing = false;
+                        self.logs
+                            .push("INFO", format!("FFmpeg located: {path} ({ver})"));
+                    } else {
+                        self.ffmpeg_badge_ready = false;
+                        self.ffmpeg_badge_label = "FFmpeg: Not Found".to_string();
+                        self.updater.snapshot.ffmpeg.installed_version = "Not Found".to_string();
+                        self.updater.snapshot.ffmpeg.is_missing = true;
+                        self.logs.push(
+                            "WARNING",
+                            "FFmpeg binary not detected. Open Updates / About to install.",
+                        );
+                    }
+                }
+            }
+        }
+
+        while let Ok(ev) = self.single_rx.try_recv() {
+            match ev {
+                EngineEvent::Log { level, message } => {
+                    self.logs.push(&level, message);
+                }
+                EngineEvent::AnalyzeSucceeded(info) => {
+                    self.downloader.is_analyzing = false;
+                    self.downloader.analyze_error = None;
+                    let thumb = info.thumbnail.clone();
+                    self.downloader.download_playlist = false;
+                    self.downloader.media_info = Some(info);
+                    self.spawn_thumbnail_fetch(&thumb);
+                    self.status_bar_text = "Media analysis complete.".to_string();
+                }
+                EngineEvent::AnalyzeFailed(err) => {
+                    self.downloader.is_analyzing = false;
+                    self.downloader.analyze_error = Some(err.clone());
+                    self.logs.push("ERROR", format!("Analyze failed: {err}"));
+                    self.status_bar_text = "Media analysis failed.".to_string();
+                }
+                EngineEvent::TaskStarted { title, .. } => {
+                    self.downloader.progress_status = format!("Status: Downloading... {title}");
+                    self.status_bar_text = format!("Downloading: {title}");
+                }
+                EngineEvent::Progress(p) => {
+                    self.downloader.progress_percent = p.percent;
+                    self.downloader.progress_downloaded = p.downloaded_bytes;
+                    self.downloader.progress_total = p.total_bytes;
+                    self.downloader.progress_speed = p.speed_bytes_per_sec;
+                    self.downloader.progress_eta = p.eta_secs;
+                    self.status_bar_progress = (p.percent / 100.0).clamp(0.0, 1.0);
+                    if p.status == "paused" || self.downloader.is_paused {
+                        self.downloader.progress_status =
+                            "Status: Paused (Click Resume to continue)".to_string();
+                    } else if p.status == "processing" {
+                        self.downloader.progress_status =
+                            format!("Status: Processing / Merging (FFmpeg)... {}", p.filename);
+                    } else {
+                        self.downloader.progress_status =
+                            format!("Status: Downloading... {}", p.filename);
+                    }
+                }
+                EngineEvent::TaskFinished { entry, .. } => {
+                    let saved_path = entry.file_path.clone();
+                    let title = entry.title.clone();
+                    if let Ok(updated) = self.storage.add_history_entry(entry) {
+                        self.history.items = updated;
+                    }
+                    self.downloader.last_completed_file = Some(saved_path);
+                    self.downloader.progress_percent = 100.0;
+                    self.downloader.progress_status =
+                        "Status: Download Completed Successfully!".to_string();
+                    self.status_bar_progress = 1.0;
+                    self.status_bar_text = format!("Completed: {title}");
+                }
+                EngineEvent::TaskFailed { url, error, .. } => {
+                    self.downloader.progress_status = format!("Status: Download Failed ({error})");
+                    self.status_bar_text = "Download failed.".to_string();
+                    if self.downloader.add_to_queue_on_error {
+                        if let Some(mut failed_task) = self.downloader.active_task.take() {
+                            failed_task.task_id = crate::ytdlp::allocate_task_id();
+                            self.queue.push_task(failed_task);
+                            self.logs.push(
+                                "INFO",
+                                format!("Added failed download to Batch Queue: {url}"),
+                            );
+                        }
+                    }
+                }
+                EngineEvent::BatchFinished { cancelled } => {
+                    self.downloader.is_downloading = false;
+                    self.downloader.is_paused = false;
+                    self.downloader.active_task_id = None;
+                    self.downloader.active_task = None;
+                    self.single_ctrl = None;
+                    if cancelled {
+                        self.downloader.progress_status = "Status: Cancelled".to_string();
+                        self.status_bar_text = "Download cancelled.".to_string();
+                    }
+                }
+            }
+        }
+
+        while let Ok(ev) = self.queue_rx.try_recv() {
+            match ev {
+                EngineEvent::Log { level, message } => {
+                    self.logs.push(&level, message);
+                }
+                EngineEvent::TaskStarted { task_id, title } => {
+                    if let Some(it) = self
+                        .queue
+                        .items
+                        .iter_mut()
+                        .find(|i| i.task.task_id == task_id)
+                    {
+                        it.status = QueueItemStatus::Downloading;
+                        it.error_message.clear();
+                    }
+                    self.status_bar_text = format!("Batch downloading: {title}");
+                }
+                EngineEvent::Progress(p) => {
+                    if let Some(it) = self
+                        .queue
+                        .items
+                        .iter_mut()
+                        .find(|i| i.task.task_id == p.task_id)
+                    {
+                        it.progress = p.percent;
+                        it.status = if p.status == "paused" || self.queue.is_paused {
+                            QueueItemStatus::Paused
+                        } else if p.status == "processing" {
+                            QueueItemStatus::Processing
+                        } else {
+                            QueueItemStatus::Downloading
+                        };
+                    }
+                    self.update_queue_total_progress();
+                }
+                EngineEvent::TaskFinished { task_id, entry } => {
+                    let title = entry.title.clone();
+                    if let Some(it) = self
+                        .queue
+                        .items
+                        .iter_mut()
+                        .find(|i| i.task.task_id == task_id)
+                    {
+                        it.status = QueueItemStatus::Completed;
+                        it.progress = 100.0;
+                        if !title.is_empty() {
+                            it.task.title = title.clone();
+                        }
+                    }
+                    if let Ok(updated) = self.storage.add_history_entry(entry) {
+                        self.history.items = updated;
+                    }
+                    self.update_queue_total_progress();
+                }
+                EngineEvent::TaskFailed { task_id, error, .. } => {
+                    if let Some(it) = self
+                        .queue
+                        .items
+                        .iter_mut()
+                        .find(|i| i.task.task_id == task_id)
+                    {
+                        it.status = QueueItemStatus::Failed;
+                        it.error_message = error;
+                    }
+                    self.update_queue_total_progress();
+                }
+                EngineEvent::BatchFinished { cancelled } => {
+                    self.queue.is_running = false;
+                    self.queue.is_paused = false;
+                    self.queue_ctrl = None;
+                    if cancelled {
+                        for it in &mut self.queue.items {
+                            if matches!(
+                                it.status,
+                                QueueItemStatus::Downloading
+                                    | QueueItemStatus::Paused
+                                    | QueueItemStatus::Processing
+                            ) {
+                                it.status = QueueItemStatus::Cancelled;
+                            }
+                        }
+                        self.status_bar_text = "Batch queue cancelled.".to_string();
+                    } else {
+                        self.status_bar_text = "Batch queue finished.".to_string();
+                    }
+                    self.update_queue_total_progress();
+                }
+                EngineEvent::AnalyzeSucceeded(_) | EngineEvent::AnalyzeFailed(_) => {}
+            }
+        }
+
+        while let Ok(ev) = self.updater_rx.try_recv() {
+            match ev {
+                UpdaterEvent::CheckStarted => {
+                    self.updater.is_checking = true;
+                }
+                UpdaterEvent::CheckFinished(snap) => {
+                    let snap = *snap;
+                    self.updater.is_checking = false;
+                    self.ytdlp_badge_ver = if snap.ytdlp.is_missing {
+                        "Missing".to_string()
+                    } else if snap.ytdlp.update_available {
+                        format!("v{} (Update)", snap.ytdlp.installed_version)
+                    } else {
+                        format!("v{}", snap.ytdlp.installed_version)
+                    };
+                    self.ffmpeg_badge_ready = !snap.ffmpeg.is_missing;
+                    self.ffmpeg_badge_label = if snap.ffmpeg.is_missing {
+                        "FFmpeg: Missing".to_string()
+                    } else if snap.ffmpeg.update_available {
+                        "FFmpeg: Update".to_string()
+                    } else {
+                        "FFmpeg: Ready".to_string()
+                    };
+                    if snap.ytdlp.update_available {
+                        self.logs.push(
+                            "INFO",
+                            format!("Newer yt-dlp available: v{}", snap.ytdlp.latest_version),
+                        );
+                    }
+                    if snap.ffmpeg.update_available {
+                        self.logs.push(
+                            "INFO",
+                            format!(
+                                "Newer FFmpeg build available: {}",
+                                snap.ffmpeg.latest_version
+                            ),
+                        );
+                    }
+                    if snap.app.update_available {
+                        self.logs.push(
+                            "INFO",
+                            format!(
+                                "Newer yt-mpeg-gui release available: v{}",
+                                snap.app.latest_version
+                            ),
+                        );
+                    }
+                    self.updater.snapshot = snap;
+                }
+                UpdaterEvent::Progress {
+                    component,
+                    percent,
+                    status,
+                    speed_info,
+                } => {
+                    let p = self.updater.progress_mut(component);
+                    p.percent = percent;
+                    p.status = status;
+                    p.speed_info = speed_info;
+                    p.result_message.clear();
+                    p.failed = false;
+                }
+                UpdaterEvent::ComponentFinished {
+                    component,
+                    success,
+                    message,
+                    restart_required,
+                } => {
+                    if restart_required {
+                        self.updater.restart_required = true;
+                    }
+                    let p = self.updater.progress_mut(component);
+                    p.failed = !success;
+                    p.result_message = message;
+                    if success {
+                        p.percent = 100.0;
+                    }
+                }
+                UpdaterEvent::AllUpdatesFinished {
+                    success,
+                    summary,
+                    restart_required,
+                } => {
+                    self.updater.is_updating = false;
+                    if restart_required {
+                        self.updater.restart_required = true;
+                    }
+                    self.updater.summary_notice = summary;
+                    if success {
+                        self.spawn_local_engine_probe();
+                        self.trigger_update_check();
+                    }
+                }
+                UpdaterEvent::Log { level, message } => {
+                    self.logs.push(&level, message);
+                }
+            }
+        }
+    }
+
+    fn update_queue_total_progress(&mut self) {
+        if self.queue.items.is_empty() {
+            self.status_bar_progress = 0.0;
+            return;
+        }
+        let sum: f32 = self.queue.items.iter().map(|i| i.progress).sum();
+        self.status_bar_progress = (sum / (self.queue.items.len() as f32 * 100.0)).clamp(0.0, 1.0);
+    }
+
+    fn start_updater(&mut self, components: Vec<UpdateComponent>) {
+        if self.updater.is_updating || components.is_empty() {
+            return;
+        }
+        for &c in &components {
+            let p = self.updater.progress_mut(c);
+            p.percent = 0.0;
+            p.status = "Queued...".to_string();
+            p.speed_info.clear();
+            p.result_message.clear();
+            p.failed = false;
+        }
+        self.updater.is_updating = true;
+        self.updater.summary_notice.clear();
+        self.updater_cancel = Arc::new(AtomicBool::new(false));
+        spawn_update_components(
+            self.storage.clone(),
+            self.updater.snapshot.clone(),
+            components,
+            self.updater_cancel.clone(),
+            self.updater_tx.clone(),
+        );
+    }
+}
+
+impl eframe::App for YtMpegApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_channels(ctx);
+
+        let busy = self.downloader.is_analyzing
+            || self.downloader.is_downloading
+            || self.queue.is_running
+            || self.updater.is_checking
+            || self.updater.is_updating
+            || !self.downloader.thumbnail_loading_url.is_empty();
+        if busy {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+
+        let p = self.palette;
+
+        // Top Navigation & Status Header
+        egui::TopBottomPanel::top("top_header_panel")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.bg_header)
+                    .stroke(egui::Stroke::new(1.0_f32, p.border))
+                    .inner_margin(egui::Margin::symmetric(14, 10)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(ref logo) = self.logo_texture {
+                        ui.image((logo.id(), Vec2::splat(28.0)));
+                        ui.add_space(4.0);
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("YT-DLP & FFmpeg GUI Studio")
+                                .size(15.5)
+                                .strong()
+                                .color(p.text_primary),
+                        );
+                        ui.label(
+                            RichText::new("Native Rust Media Downloader & Processor")
+                                .size(11.0)
+                                .color(p.text_muted),
+                        );
+                    });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let app_badge_txt = if self.updater.snapshot.app.update_available {
+                            format!(
+                                "App v{APP_VERSION} -> v{}",
+                                self.updater.snapshot.app.latest_version
+                            )
+                        } else {
+                            format!("App v{APP_VERSION}")
+                        };
+                        let (app_fg, app_bg, app_bd) = if self.updater.snapshot.app.update_available
+                        {
+                            (p.accent, p.accent_soft, p.accent_border)
+                        } else {
+                            (p.text_muted, p.bg_card, p.border)
+                        };
+                        if clickable_badge(ui, &app_badge_txt, app_fg, app_bg, app_bd)
+                            .on_hover_text("Open Updates / About")
+                            .clicked()
+                        {
+                            self.active_tab = ActiveTab::Updates;
+                        }
+
+                        let (ff_fg, ff_bg, ff_bd) = if !self.ffmpeg_badge_ready {
+                            (p.danger, p.danger_bg, p.danger)
+                        } else if self.updater.snapshot.ffmpeg.update_available {
+                            (p.warning, p.warning_bg, p.warning)
+                        } else {
+                            (p.success, p.success_bg, p.success)
+                        };
+                        if clickable_badge(ui, &self.ffmpeg_badge_label, ff_fg, ff_bg, ff_bd)
+                            .on_hover_text("Click to manage FFmpeg updates")
+                            .clicked()
+                        {
+                            self.active_tab = ActiveTab::Updates;
+                        }
+
+                        let yt_txt = format!("yt-dlp {}", self.ytdlp_badge_ver);
+                        let (yt_fg, yt_bg, yt_bd) = if self.updater.snapshot.ytdlp.is_missing {
+                            (p.danger, p.danger_bg, p.danger)
+                        } else if self.updater.snapshot.ytdlp.update_available {
+                            (p.accent, p.accent_soft, p.accent_border)
+                        } else {
+                            (p.success, p.success_bg, p.success)
+                        };
+                        if clickable_badge(ui, &yt_txt, yt_fg, yt_bg, yt_bd)
+                            .on_hover_text("Click to manage yt-dlp updates")
+                            .clicked()
+                        {
+                            self.active_tab = ActiveTab::Updates;
+                        }
+
+                        if icon_button(ui, VectorIcon::Folder, "Downloads", &p, None)
+                            .on_hover_text("Open download folder")
+                            .clicked()
+                        {
+                            let dir = PathBuf::from(&self.config.download_dir);
+                            let _ = std::fs::create_dir_all(&dir);
+                            let _ = open_path_in_os(&dir);
+                        }
+                    });
+                });
+
+                ui.add_space(8.0);
+
+                // Tab Bar
+                ui.horizontal_wrapped(|ui| {
+                    for &tab in ActiveTab::all() {
+                        let selected = self.active_tab == tab;
+                        let lbl = if tab == ActiveTab::Queue && !self.queue.items.is_empty() {
+                            format!("{} ({})", tab.label(), self.queue.items.len())
+                        } else {
+                            tab.label().to_string()
+                        };
+                        let resp = nav_tab_button(ui, tab.icon(), &lbl, selected, &p);
+                        if resp.clicked() {
+                            self.active_tab = tab;
+                        }
+                    }
+                });
+            });
+
+        // Bottom Status Bar
+        egui::TopBottomPanel::bottom("bottom_status_panel")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.bg_header)
+                    .stroke(egui::Stroke::new(1.0_f32, p.border))
+                    .inner_margin(egui::Margin::symmetric(14, 6)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&self.status_bar_text)
+                            .size(11.5)
+                            .color(p.text_muted),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{:.1}%", self.status_bar_progress * 100.0))
+                                .size(11.5)
+                                .strong()
+                                .color(p.text_primary),
+                        );
+                        ui.add_sized(
+                            [130.0, 12.0],
+                            egui::ProgressBar::new(self.status_bar_progress),
+                        );
+                        ui.label(
+                            RichText::new("Total Progress:")
+                                .size(11.5)
+                                .color(p.text_muted),
+                        );
+                    });
+                });
+            });
+
+        // Central View
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(p.bg_app)
+                    .inner_margin(egui::Margin::same(14)),
+            )
+            .show(ctx, |ui| match self.active_tab {
+                ActiveTab::Downloader => {
+                    if let Some(act) = render_downloader_tab(ui, &mut self.downloader, &p) {
+                        match act {
+                            DownloaderAction::Analyze(url) => {
+                                self.downloader.is_analyzing = true;
+                                self.downloader.analyze_error = None;
+                                self.downloader.thumbnail_texture = None;
+                                self.status_bar_text = format!("Analyzing: {url}");
+                                spawn_analyze_worker(
+                                    url,
+                                    self.config.clone(),
+                                    self.single_tx.clone(),
+                                );
+                            }
+                            DownloaderAction::StartDownload(task) => {
+                                self.downloader.is_downloading = true;
+                                self.downloader.is_paused = false;
+                                self.downloader.active_task_id = Some(task.task_id);
+                                self.downloader.active_task = Some(task.clone());
+                                self.downloader.last_completed_file = None;
+                                self.downloader.progress_percent = 0.0;
+                                self.downloader.progress_downloaded = 0;
+                                self.downloader.progress_total = 0;
+                                self.downloader.progress_speed = 0.0;
+                                self.downloader.progress_eta = 0;
+                                self.downloader.progress_status =
+                                    format!("Status: Starting... {}", task.title);
+
+                                let ctrl = WorkerControl::new();
+                                self.single_ctrl = Some(ctrl.clone());
+                                spawn_download_worker(
+                                    vec![task],
+                                    self.config.clone(),
+                                    false,
+                                    ctrl,
+                                    self.single_tx.clone(),
+                                );
+                            }
+                            DownloaderAction::TogglePause => {
+                                if let Some(ref ctrl) = self.single_ctrl {
+                                    match ctrl.toggle_pause() {
+                                        Ok(paused) => {
+                                            self.downloader.is_paused = paused;
+                                            let msg = if paused {
+                                                "Download paused."
+                                            } else {
+                                                "Download resumed."
+                                            };
+                                            self.downloader.progress_status =
+                                                format!("Status: {msg}");
+                                            self.logs.push("INFO", msg);
+                                        }
+                                        Err(e) => {
+                                            self.logs.push("WARNING", e);
+                                        }
+                                    }
+                                }
+                            }
+                            DownloaderAction::CancelDownload => {
+                                if let Some(ref ctrl) = self.single_ctrl {
+                                    ctrl.cancel();
+                                    self.downloader.progress_status =
+                                        "Status: Cancelling...".to_string();
+                                }
+                            }
+                            DownloaderAction::AddToQueue(task) => {
+                                self.queue.push_task(task);
+                                self.active_tab = ActiveTab::Queue;
+                            }
+                            DownloaderAction::OpenSettings => {
+                                self.active_tab = ActiveTab::Settings;
+                            }
+                        }
+                    }
+                }
+                ActiveTab::Queue => {
+                    if let Some(act) = render_queue_tab(ui, &mut self.queue, &self.config, &p) {
+                        match act {
+                            QueueAction::StartBatch(tasks) => {
+                                self.queue.is_running = true;
+                                self.queue.is_paused = false;
+                                let ctrl = WorkerControl::new();
+                                self.queue_ctrl = Some(ctrl.clone());
+                                spawn_download_worker(
+                                    tasks,
+                                    self.config.clone(),
+                                    self.queue.continue_on_error,
+                                    ctrl,
+                                    self.queue_tx.clone(),
+                                );
+                            }
+                            QueueAction::TogglePause => {
+                                if let Some(ref ctrl) = self.queue_ctrl {
+                                    match ctrl.toggle_pause() {
+                                        Ok(paused) => {
+                                            self.queue.is_paused = paused;
+                                            for it in &mut self.queue.items {
+                                                if paused
+                                                    && it.status == QueueItemStatus::Downloading
+                                                {
+                                                    it.status = QueueItemStatus::Paused;
+                                                } else if !paused
+                                                    && it.status == QueueItemStatus::Paused
+                                                {
+                                                    it.status = QueueItemStatus::Downloading;
+                                                }
+                                            }
+                                            self.logs.push(
+                                                "INFO",
+                                                if paused {
+                                                    "Batch queue paused."
+                                                } else {
+                                                    "Batch queue resumed."
+                                                },
+                                            );
+                                        }
+                                        Err(e) => {
+                                            self.logs.push("WARNING", e);
+                                        }
+                                    }
+                                }
+                            }
+                            QueueAction::CancelBatch => {
+                                if let Some(ref ctrl) = self.queue_ctrl {
+                                    ctrl.cancel();
+                                }
+                            }
+                            QueueAction::ContinueOnErrorChanged(val) => {
+                                self.config.continue_queue_on_error = val;
+                                self.settings.draft.continue_queue_on_error = val;
+                                let _ = self.storage.save_config(&self.config);
+                            }
+                        }
+                    }
+                }
+                ActiveTab::History => {
+                    if let Some(act) = render_history_tab(ui, &mut self.history, &p) {
+                        match act {
+                            HistoryAction::Redownload(entry) => {
+                                self.downloader.url_input = entry.url;
+                                self.downloader.media_info = None;
+                                self.downloader.analyze_error = None;
+                                self.active_tab = ActiveTab::Downloader;
+                            }
+                            HistoryAction::Delete { id, timestamp } => {
+                                if let Ok(updated) =
+                                    self.storage.remove_history_entry(&id, timestamp)
+                                {
+                                    self.history.items = updated;
+                                }
+                            }
+                            HistoryAction::ClearAll => {
+                                if self.storage.clear_history().is_ok() {
+                                    self.history.items.clear();
+                                }
+                            }
+                        }
+                    }
+                }
+                ActiveTab::Settings => {
+                    if let Some(act) = render_settings_tab(ui, &mut self.settings, &p) {
+                        match act {
+                            SettingsAction::Save(new_cfg) => {
+                                let new_cfg = *new_cfg;
+                                self.palette = apply_theme(ctx, new_cfg.theme_accent());
+                                self.config = new_cfg.clone();
+                                self.queue.continue_on_error = new_cfg.continue_queue_on_error;
+                                self.updater.check_startup = new_cfg.check_updates_startup;
+                                self.downloader.download_dir = new_cfg.download_dir.clone();
+                                self.downloader.filename_template =
+                                    new_cfg.filename_template.clone();
+                                if let Err(e) = self.storage.save_config(&self.config) {
+                                    self.settings.notice = format!("Failed to save config: {e}");
+                                    self.logs
+                                        .push("ERROR", format!("Failed to save config: {e}"));
+                                } else {
+                                    self.logs.push("SUCCESS", "Settings saved.");
+                                    self.spawn_local_engine_probe();
+                                }
+                            }
+                            SettingsAction::ThemeChanged(accent) => {
+                                self.palette = apply_theme(ctx, accent);
+                            }
+                            SettingsAction::OpenUpdater => {
+                                self.active_tab = ActiveTab::Updates;
+                            }
+                        }
+                    }
+                }
+                ActiveTab::Logs => {
+                    render_logs_tab(ui, &mut self.logs, &p);
+                }
+                ActiveTab::Updates => {
+                    if let Some(act) = render_updater_tab(ui, &mut self.updater, &p) {
+                        match act {
+                            UpdaterAction::CheckAll => {
+                                self.trigger_update_check();
+                            }
+                            UpdaterAction::UpdateSingle(comp) => {
+                                self.start_updater(vec![comp]);
+                            }
+                            UpdaterAction::UpdateAllOutdated => {
+                                let comps = self.updater.snapshot.outdated_components();
+                                self.start_updater(comps);
+                            }
+                            UpdaterAction::CancelUpdates => {
+                                self.updater_cancel
+                                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
+                            UpdaterAction::ToggleStartupCheck(val) => {
+                                self.config.check_updates_startup = val;
+                                self.settings.draft.check_updates_startup = val;
+                                let _ = self.storage.save_config(&self.config);
+                            }
+                        }
+                    }
+                }
+            });
+    }
+}
+
+fn nav_tab_button(
+    ui: &mut egui::Ui,
+    icon: VectorIcon,
+    label: &str,
+    selected: bool,
+    p: &ThemePalette,
+) -> egui::Response {
+    let font_id = egui::TextStyle::Button.resolve(ui.style());
+    let fg = if selected {
+        Color32::WHITE
+    } else {
+        p.text_muted
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font_id, fg);
+    let icon_sz = 14.0;
+    let gap = 6.0;
+    let pad_x = 12.0;
+    let pad_y = 7.0;
+    let desired = Vec2::new(
+        pad_x * 2.0 + icon_sz + gap + galley.size().x,
+        galley.size().y.max(icon_sz) + pad_y * 2.0,
+    );
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let bg = if selected {
+            p.accent_soft
+        } else if resp.hovered() {
+            p.bg_hover
+        } else {
+            p.bg_card
+        };
+        let border = if selected { p.accent_border } else { p.border };
+        ui.painter().rect(
+            rect,
+            egui::CornerRadius::same(6),
+            bg,
+            egui::Stroke::new(1.0_f32, border),
+            egui::StrokeKind::Middle,
+        );
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + pad_x + icon_sz * 0.5, rect.center().y),
+            Vec2::splat(icon_sz),
+        );
+        paint_icon(ui, icon_rect, icon, if selected { p.accent } else { fg });
+        let text_pos = egui::pos2(
+            icon_rect.right() + gap,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, fg);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
