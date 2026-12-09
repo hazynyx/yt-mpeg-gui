@@ -1,0 +1,1198 @@
+use crate::config::{now_unix_secs, AppConfig, HistoryEntry};
+use crate::paths::{find_ffmpeg_binary, find_ytdlp_binary};
+use crate::process_ctrl::{
+    configure_child_process, resume_process_tree, suspend_process_tree, terminate_process_tree,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+
+static NEXT_TASK_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn allocate_task_id() -> u64 {
+    NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FormatOption {
+    pub format_id: String,
+    pub resolution: String,
+    pub height: u32,
+    pub fps: u32,
+    pub ext: String,
+    pub filesize: u64,
+    pub vcodec: String,
+    pub acodec: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MediaInfo {
+    pub url: String,
+    #[allow(dead_code)]
+    pub id: String,
+    pub title: String,
+    pub uploader: String,
+    pub duration: u64,
+    pub duration_string: String,
+    pub thumbnail: String,
+    pub view_count: u64,
+    pub is_playlist: bool,
+    pub entry_count: usize,
+    pub formats: Vec<FormatOption>,
+    #[allow(dead_code)]
+    pub webpage_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadMode {
+    Video,
+    Audio,
+}
+
+impl DownloadMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DownloadMode::Video => "video",
+            DownloadMode::Audio => "audio",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadTask {
+    pub task_id: u64,
+    pub url: String,
+    pub title: String,
+    pub channel: String,
+    pub thumbnail_url: String,
+    pub mode: DownloadMode,
+    pub video_quality: String,
+    pub video_format: String,
+    pub audio_format: String,
+    pub audio_bitrate: String,
+    pub embed_thumbnail: bool,
+    pub embed_metadata: bool,
+    pub embed_chapters: bool,
+    pub embed_subtitles: bool,
+    pub download_playlist: bool,
+    pub download_dir: String,
+    pub filename_template: String,
+}
+
+impl DownloadTask {
+    pub fn format_summary(&self) -> String {
+        match self.mode {
+            DownloadMode::Video => format!(
+                "{} ({} / {})",
+                self.mode.as_str().to_ascii_uppercase(),
+                self.video_quality,
+                self.video_format.to_uppercase()
+            ),
+            DownloadMode::Audio => format!(
+                "{} ({} / {})",
+                self.mode.as_str().to_ascii_uppercase(),
+                self.audio_format.to_uppercase(),
+                self.audio_bitrate
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgressUpdate {
+    pub task_id: u64,
+    pub status: String,
+    pub filename: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: f32,
+    pub speed_bytes_per_sec: f64,
+    pub eta_secs: u64,
+}
+
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    Log {
+        level: String,
+        message: String,
+    },
+    AnalyzeSucceeded(MediaInfo),
+    AnalyzeFailed(String),
+    TaskStarted {
+        task_id: u64,
+        title: String,
+    },
+    Progress(ProgressUpdate),
+    TaskFinished {
+        task_id: u64,
+        entry: HistoryEntry,
+    },
+    TaskFailed {
+        task_id: u64,
+        url: String,
+        error: String,
+    },
+    BatchFinished {
+        cancelled: bool,
+    },
+}
+
+#[derive(Clone)]
+pub struct WorkerControl {
+    cancelled: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    active_pid: Arc<Mutex<Option<u32>>>,
+}
+
+impl Default for WorkerControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WorkerControl {
+    pub fn new() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
+            active_pid: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub fn toggle_pause(&self) -> Result<bool, String> {
+        let currently_paused = self.paused.load(Ordering::SeqCst);
+        let pid_opt = *self.active_pid.lock().unwrap();
+        if currently_paused {
+            if let Some(pid) = pid_opt {
+                resume_process_tree(pid)?;
+            }
+            self.paused.store(false, Ordering::SeqCst);
+            Ok(false)
+        } else {
+            if let Some(pid) = pid_opt {
+                suspend_process_tree(pid)?;
+            }
+            self.paused.store(true, Ordering::SeqCst);
+            Ok(true)
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if self.paused.swap(false, Ordering::SeqCst) {
+            if let Some(pid) = *self.active_pid.lock().unwrap() {
+                let _ = resume_process_tree(pid);
+            }
+        }
+    }
+
+    fn set_active_pid(&self, pid: Option<u32>) {
+        *self.active_pid.lock().unwrap() = pid;
+    }
+}
+
+pub fn build_analyze_args(
+    url: &str,
+    cfg: &AppConfig,
+    ffmpeg_path: Option<&PathBuf>,
+) -> Vec<String> {
+    let mut args = vec![
+        "--dump-single-json".to_string(),
+        "--flat-playlist".to_string(),
+        "--skip-download".to_string(),
+        "--no-warnings".to_string(),
+    ];
+
+    if let Some(ff) = ffmpeg_path {
+        args.push("--ffmpeg-location".to_string());
+        args.push(ff.to_string_lossy().into_owned());
+    }
+
+    let proxy = cfg.proxy.trim();
+    if !proxy.is_empty() {
+        args.push("--proxy".to_string());
+        args.push(proxy.to_string());
+    }
+
+    append_cookie_args(&mut args, cfg);
+
+    args.push("--".to_string());
+    args.push(url.trim().to_string());
+    args
+}
+
+pub fn build_download_args(
+    task: &DownloadTask,
+    cfg: &AppConfig,
+    ffmpeg_path: Option<&PathBuf>,
+) -> Vec<String> {
+    let mut args = vec![
+        "--newline".to_string(),
+        "--continue".to_string(),
+        "--no-color".to_string(),
+    ];
+
+    if task.download_playlist {
+        args.push("--yes-playlist".to_string());
+        args.push("--ignore-errors".to_string());
+    } else {
+        args.push("--no-playlist".to_string());
+    }
+
+    if let Some(ff) = ffmpeg_path {
+        args.push("--ffmpeg-location".to_string());
+        args.push(ff.to_string_lossy().into_owned());
+    }
+
+    let out_dir_buf = if !task.download_dir.trim().is_empty() {
+        PathBuf::from(task.download_dir.trim())
+    } else if !cfg.download_dir.trim().is_empty() {
+        PathBuf::from(cfg.download_dir.trim())
+    } else {
+        crate::paths::default_downloads_dir()
+    };
+    let template = if task.filename_template.trim().is_empty() {
+        if cfg.filename_template.trim().is_empty() {
+            "%(title)s.%(ext)s"
+        } else {
+            cfg.filename_template.trim()
+        }
+    } else {
+        task.filename_template.trim()
+    };
+    let outtmpl = out_dir_buf.join(template);
+    args.push("-o".to_string());
+    args.push(outtmpl.to_string_lossy().into_owned());
+
+    match task.mode {
+        DownloadMode::Audio => {
+            let codec = if task.audio_format.trim().is_empty() {
+                "mp3"
+            } else {
+                task.audio_format.trim()
+            };
+            let bitrate_num = task
+                .audio_bitrate
+                .trim()
+                .trim_end_matches(|c: char| !c.is_ascii_digit());
+            args.push("-f".to_string());
+            args.push("bestaudio/best".to_string());
+            args.push("-x".to_string());
+            args.push("--audio-format".to_string());
+            args.push(codec.to_string());
+            if !bitrate_num.is_empty() {
+                args.push("--audio-quality".to_string());
+                args.push(format!("{bitrate_num}K"));
+            }
+        }
+        DownloadMode::Video => {
+            let q = task.video_quality.trim().to_ascii_lowercase();
+            let format_expr = if q.is_empty() || q == "best" {
+                "bestvideo+bestaudio/best".to_string()
+            } else {
+                let digits: String = q.chars().filter(|c| c.is_ascii_digit()).collect();
+                if digits.is_empty() {
+                    "bestvideo+bestaudio/best".to_string()
+                } else {
+                    format!("bestvideo[height<={digits}]+bestaudio/best[height<={digits}]/best")
+                }
+            };
+            args.push("-f".to_string());
+            args.push(format_expr);
+
+            let vfmt = task.video_format.trim().to_ascii_lowercase();
+            if !vfmt.is_empty() && vfmt != "auto" {
+                args.push("--merge-output-format".to_string());
+                args.push(vfmt);
+            }
+        }
+    }
+
+    if task.embed_thumbnail {
+        args.push("--embed-thumbnail".to_string());
+        args.push("--convert-thumbnails".to_string());
+        args.push("jpg".to_string());
+    }
+
+    if task.embed_metadata {
+        args.push("--embed-metadata".to_string());
+    }
+
+    if task.embed_chapters {
+        args.push("--embed-chapters".to_string());
+    }
+
+    let wants_subs = task.embed_subtitles || cfg.write_subtitles;
+    if wants_subs {
+        args.push("--write-subs".to_string());
+        if cfg.auto_subtitles {
+            args.push("--write-auto-subs".to_string());
+        }
+        let langs = cfg
+            .subtitles_languages
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(",");
+        if !langs.is_empty() {
+            args.push("--sub-langs".to_string());
+            args.push(langs);
+        }
+        if task.embed_subtitles {
+            args.push("--embed-subs".to_string());
+        }
+    }
+
+    if cfg.sponsorblock_enabled && !cfg.sponsorblock_categories.is_empty() {
+        let cats: Vec<&str> = cfg
+            .sponsorblock_categories
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !cats.is_empty() {
+            args.push("--sponsorblock-remove".to_string());
+            args.push(cats.join(","));
+        }
+    }
+
+    let rate = cfg.rate_limit.trim();
+    if !rate.is_empty() {
+        args.push("--limit-rate".to_string());
+        args.push(rate.to_string());
+    }
+
+    if cfg.concurrent_fragments > 1 {
+        args.push("--concurrent-fragments".to_string());
+        args.push(cfg.concurrent_fragments.to_string());
+    }
+
+    let proxy = cfg.proxy.trim();
+    if !proxy.is_empty() {
+        args.push("--proxy".to_string());
+        args.push(proxy.to_string());
+    }
+
+    append_cookie_args(&mut args, cfg);
+
+    // Structured progress & output resolution hooks
+    args.push("--progress-template".to_string());
+    args.push("download:YTMPEG_PROG|%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.filename)s".to_string());
+    args.push("--progress-template".to_string());
+    args.push("postprocess:YTMPEG_PP|%(progress.status)s|%(progress.postprocessor)s".to_string());
+    args.push("--print".to_string());
+    args.push(
+        "before_dl:YTMPEG_META|%(id)s|%(title)s|%(uploader,channel)s|%(duration)s|%(thumbnail)s"
+            .to_string(),
+    );
+    args.push("--print".to_string());
+    args.push("after_move:YTMPEG_FILE|%(filepath)s".to_string());
+
+    // Custom yt-dlp arguments (properly tokenized with shlex)
+    let custom = cfg.custom_args.trim();
+    if !custom.is_empty() {
+        if let Some(tokens) = shlex::split(custom) {
+            args.extend(tokens);
+        } else {
+            args.extend(custom.split_whitespace().map(str::to_string));
+        }
+    }
+
+    args.push("--".to_string());
+    args.push(task.url.trim().to_string());
+    args
+}
+
+fn append_cookie_args(args: &mut Vec<String>, cfg: &AppConfig) {
+    let browser = cfg.browser_cookies.trim();
+    if browser.is_empty() || browser == "none" {
+        return;
+    }
+    if browser == "custom_file" {
+        let file = cfg.custom_cookies_file.trim();
+        if !file.is_empty() && PathBuf::from(file).is_file() {
+            args.push("--cookies".to_string());
+            args.push(file.to_string());
+        }
+    } else {
+        args.push("--cookies-from-browser".to_string());
+        args.push(browser.to_string());
+    }
+}
+
+pub fn parse_media_info_json(url: &str, json_str: &str) -> Result<MediaInfo, String> {
+    let v: Value =
+        serde_json::from_str(json_str).map_err(|e| format!("Invalid yt-dlp JSON output: {e}"))?;
+
+    let is_playlist = v.get("_type").and_then(|x| x.as_str()) == Some("playlist")
+        || v.get("entries").and_then(|x| x.as_array()).is_some();
+
+    let entry_count = if is_playlist {
+        v.get("entries")
+            .and_then(|x| x.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0)
+    } else {
+        1
+    };
+
+    let mut formats = Vec::new();
+    let mut seen_res = HashSet::new();
+    if let Some(arr) = v.get("formats").and_then(|x| x.as_array()) {
+        for f in arr {
+            let height = f.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let vcodec = f
+                .get("vcodec")
+                .and_then(|x| x.as_str())
+                .unwrap_or("none")
+                .to_string();
+            if height == 0 || vcodec == "none" {
+                continue;
+            }
+            let fps = f
+                .get("fps")
+                .and_then(|x| x.as_f64())
+                .map(|x| x.round() as u32)
+                .unwrap_or(0);
+            let res_str = if fps > 30 {
+                format!("{height}p{fps}")
+            } else {
+                format!("{height}p")
+            };
+            if seen_res.insert(res_str.clone()) {
+                let filesize = f
+                    .get("filesize")
+                    .and_then(|x| x.as_u64())
+                    .or_else(|| f.get("filesize_approx").and_then(|x| x.as_u64()))
+                    .unwrap_or(0);
+                formats.push(FormatOption {
+                    format_id: f
+                        .get("format_id")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    resolution: res_str,
+                    height,
+                    fps,
+                    ext: f
+                        .get("ext")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    filesize,
+                    vcodec,
+                    acodec: f
+                        .get("acodec")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("none")
+                        .to_string(),
+                });
+            }
+        }
+    }
+    formats.sort_by(|a, b| b.height.cmp(&a.height).then(b.fps.cmp(&a.fps)));
+
+    let title = v
+        .get("title")
+        .and_then(|x| x.as_str())
+        .unwrap_or("Unknown Title")
+        .to_string();
+    let uploader = v
+        .get("uploader")
+        .and_then(|x| x.as_str())
+        .or_else(|| v.get("channel").and_then(|x| x.as_str()))
+        .or_else(|| v.get("uploader_id").and_then(|x| x.as_str()))
+        .unwrap_or("Unknown Channel")
+        .to_string();
+    let duration = v
+        .get("duration")
+        .and_then(|x| x.as_f64())
+        .map(|x| x.max(0.0).round() as u64)
+        .unwrap_or(0);
+    let duration_string = v
+        .get("duration_string")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let thumbnail = v
+        .get("thumbnail")
+        .and_then(|x| x.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            v.get("thumbnails")
+                .and_then(|x| x.as_array())
+                .and_then(|a| a.last())
+                .and_then(|t| t.get("url"))
+                .and_then(|u| u.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    let view_count = v.get("view_count").and_then(|x| x.as_u64()).unwrap_or(0);
+    let id = v
+        .get("id")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let webpage_url = v
+        .get("webpage_url")
+        .and_then(|x| x.as_str())
+        .unwrap_or(url)
+        .to_string();
+
+    Ok(MediaInfo {
+        url: url.trim().to_string(),
+        id,
+        title,
+        uploader,
+        duration,
+        duration_string,
+        thumbnail,
+        view_count,
+        is_playlist,
+        entry_count,
+        formats,
+        webpage_url,
+    })
+}
+
+fn parse_na_u64(s: &str) -> u64 {
+    let t = s.trim();
+    if t.is_empty() || t == "NA" || t == "None" {
+        return 0;
+    }
+    t.parse::<f64>().map(|v| v.max(0.0) as u64).unwrap_or(0)
+}
+
+fn parse_na_f64(s: &str) -> f64 {
+    let t = s.trim();
+    if t.is_empty() || t == "NA" || t == "None" {
+        return 0.0;
+    }
+    t.parse::<f64>().unwrap_or(0.0)
+}
+
+pub enum ParsedOutputLine {
+    Progress(ProgressUpdate),
+    PostProcess {
+        status: String,
+        processor: String,
+    },
+    Meta {
+        id: String,
+        title: String,
+        channel: String,
+        duration: u64,
+        thumbnail: String,
+    },
+    FinalFile(String),
+    PlainLog(String),
+}
+
+pub fn parse_ytdlp_output_line(task_id: u64, line: &str) -> ParsedOutputLine {
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    if let Some(rest) = trimmed.strip_prefix("YTMPEG_PROG|") {
+        let parts: Vec<&str> = rest.splitn(7, '|').collect();
+        if parts.len() == 7 {
+            let status = parts[0].trim().to_string();
+            let downloaded = parse_na_u64(parts[1]);
+            let total_exact = parse_na_u64(parts[2]);
+            let total_est = parse_na_u64(parts[3]);
+            let total = if total_exact > 0 {
+                total_exact
+            } else {
+                total_est
+            };
+            let speed = parse_na_f64(parts[4]);
+            let eta = parse_na_u64(parts[5]);
+            let filename_raw = parts[6].trim();
+            let filename = PathBuf::from(filename_raw)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| filename_raw.to_string());
+            let percent = if total > 0 {
+                ((downloaded as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32
+            } else if status == "finished" {
+                100.0
+            } else {
+                0.0
+            };
+            return ParsedOutputLine::Progress(ProgressUpdate {
+                task_id,
+                status,
+                filename,
+                downloaded_bytes: downloaded,
+                total_bytes: total,
+                percent,
+                speed_bytes_per_sec: speed,
+                eta_secs: eta,
+            });
+        }
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("YTMPEG_PP|") {
+        let parts: Vec<&str> = rest.splitn(2, '|').collect();
+        if parts.len() == 2 {
+            return ParsedOutputLine::PostProcess {
+                status: parts[0].trim().to_string(),
+                processor: parts[1].trim().to_string(),
+            };
+        }
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("YTMPEG_META|") {
+        let parts: Vec<&str> = rest.splitn(5, '|').collect();
+        if parts.len() == 5 {
+            return ParsedOutputLine::Meta {
+                id: clean_na(parts[0]),
+                title: clean_na(parts[1]),
+                channel: clean_na(parts[2]),
+                duration: parse_na_u64(parts[3]),
+                thumbnail: clean_na(parts[4]),
+            };
+        }
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("YTMPEG_FILE|") {
+        let p = rest.trim();
+        if !p.is_empty() && p != "NA" {
+            return ParsedOutputLine::FinalFile(p.to_string());
+        }
+    }
+
+    ParsedOutputLine::PlainLog(trimmed.to_string())
+}
+
+fn clean_na(s: &str) -> String {
+    let t = s.trim();
+    if t == "NA" || t == "None" {
+        String::new()
+    } else {
+        t.to_string()
+    }
+}
+
+pub fn spawn_analyze_worker(url: String, cfg: AppConfig, tx: Sender<EngineEvent>) {
+    std::thread::spawn(move || {
+        let Some(ytdlp_bin) = find_ytdlp_binary() else {
+            let _ = tx.send(EngineEvent::AnalyzeFailed(
+                "yt-dlp binary not found. Open Updates / About to install yt-dlp.".to_string(),
+            ));
+            return;
+        };
+
+        let ffmpeg_path = find_ffmpeg_binary(Some(&cfg.custom_ffmpeg_path));
+        let args = build_analyze_args(&url, &cfg, ffmpeg_path.as_ref());
+        let _ = tx.send(EngineEvent::Log {
+            level: "INFO".to_string(),
+            message: format!("Analyzing URL with {}: {}", ytdlp_bin.display(), url),
+        });
+
+        let mut cmd = Command::new(&ytdlp_bin);
+        cmd.args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        configure_child_process(&mut cmd);
+
+        match cmd.output() {
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if !stderr.is_empty() {
+                    for line in stderr.lines() {
+                        let _ = tx.send(EngineEvent::Log {
+                            level: if out.status.success() {
+                                "WARNING"
+                            } else {
+                                "ERROR"
+                            }
+                            .to_string(),
+                            message: line.to_string(),
+                        });
+                    }
+                }
+                if !out.status.success() {
+                    let msg = if stderr.is_empty() {
+                        format!("yt-dlp exited with status {}", out.status)
+                    } else {
+                        stderr
+                    };
+                    let _ = tx.send(EngineEvent::AnalyzeFailed(msg));
+                    return;
+                }
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                match parse_media_info_json(&url, &stdout) {
+                    Ok(info) => {
+                        let _ = tx.send(EngineEvent::Log {
+                            level: "SUCCESS".to_string(),
+                            message: format!(
+                                "Analysis ready: {} (playlist: {})",
+                                info.title, info.is_playlist
+                            ),
+                        });
+                        let _ = tx.send(EngineEvent::AnalyzeSucceeded(info));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(EngineEvent::AnalyzeFailed(e));
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(EngineEvent::AnalyzeFailed(format!(
+                    "Failed to launch yt-dlp: {e}"
+                )));
+            }
+        }
+    });
+}
+
+pub fn spawn_download_worker(
+    tasks: Vec<DownloadTask>,
+    cfg: AppConfig,
+    continue_on_error: bool,
+    control: WorkerControl,
+    tx: Sender<EngineEvent>,
+) {
+    std::thread::spawn(move || {
+        let Some(ytdlp_bin) = find_ytdlp_binary() else {
+            for t in &tasks {
+                let _ = tx.send(EngineEvent::TaskFailed {
+                    task_id: t.task_id,
+                    url: t.url.clone(),
+                    error: "yt-dlp binary not found. Please download yt-dlp in the Updates tab."
+                        .to_string(),
+                });
+            }
+            let _ = tx.send(EngineEvent::BatchFinished { cancelled: false });
+            return;
+        };
+
+        let ffmpeg_path = find_ffmpeg_binary(Some(&cfg.custom_ffmpeg_path));
+        if let Some(ref ff) = ffmpeg_path {
+            let _ = tx.send(EngineEvent::Log {
+                level: "INFO".to_string(),
+                message: format!("Using FFmpeg at: {}", ff.display()),
+            });
+        } else {
+            let _ = tx.send(EngineEvent::Log {
+                level: "WARNING".to_string(),
+                message: "FFmpeg binary not detected. Stream merging and conversion may fail."
+                    .to_string(),
+            });
+        }
+
+        for task in tasks {
+            if control.is_cancelled() {
+                break;
+            }
+
+            let out_dir = if task.download_dir.trim().is_empty() {
+                cfg.download_dir.clone()
+            } else {
+                task.download_dir.clone()
+            };
+            if let Err(e) = std::fs::create_dir_all(&out_dir) {
+                let msg = format!("Could not create output directory {out_dir}: {e}");
+                let _ = tx.send(EngineEvent::Log {
+                    level: "ERROR".to_string(),
+                    message: msg.clone(),
+                });
+                let _ = tx.send(EngineEvent::TaskFailed {
+                    task_id: task.task_id,
+                    url: task.url.clone(),
+                    error: msg,
+                });
+                if !continue_on_error {
+                    break;
+                }
+                continue;
+            }
+
+            let _ = tx.send(EngineEvent::TaskStarted {
+                task_id: task.task_id,
+                title: task.title.clone(),
+            });
+            let _ = tx.send(EngineEvent::Log {
+                level: "INFO".to_string(),
+                message: format!("Starting download: {}", task.url),
+            });
+
+            let args = build_download_args(&task, &cfg, ffmpeg_path.as_ref());
+            let mut cmd = Command::new(&ytdlp_bin);
+            cmd.args(&args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            configure_child_process(&mut cmd);
+
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    let msg = format!("Failed to launch yt-dlp: {e}");
+                    let _ = tx.send(EngineEvent::TaskFailed {
+                        task_id: task.task_id,
+                        url: task.url.clone(),
+                        error: msg,
+                    });
+                    if !continue_on_error {
+                        break;
+                    }
+                    continue;
+                }
+            };
+
+            let pid = child.id();
+            control.set_active_pid(Some(pid));
+
+            let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+            let stderr_handle = child.stderr.take().map(|err_pipe| {
+                let tx_err = tx.clone();
+                let buf_clone = stderr_lines.clone();
+                std::thread::spawn(move || {
+                    let reader = BufReader::new(err_pipe);
+                    for line in reader.lines().map_while(Result::ok) {
+                        let trimmed = line.trim().to_string();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let level = if trimmed.contains("ERROR:") {
+                            "ERROR"
+                        } else if trimmed.contains("WARNING:") {
+                            "WARNING"
+                        } else {
+                            "INFO"
+                        };
+                        let _ = tx_err.send(EngineEvent::Log {
+                            level: level.to_string(),
+                            message: trimmed.clone(),
+                        });
+                        if let Ok(mut guard) = buf_clone.lock() {
+                            guard.push(trimmed);
+                            if guard.len() > 30 {
+                                guard.remove(0);
+                            }
+                        }
+                    }
+                })
+            });
+
+            let mut meta_id = String::new();
+            let mut meta_title = task.title.clone();
+            let mut meta_channel = task.channel.clone();
+            let mut meta_duration = 0u64;
+            let mut meta_thumb = task.thumbnail_url.clone();
+            let mut final_file = String::new();
+            let mut last_download_filename = String::new();
+
+            if let Some(stdout_pipe) = child.stdout.take() {
+                let reader = BufReader::new(stdout_pipe);
+                for line in reader.lines().map_while(Result::ok) {
+                    if control.is_cancelled() {
+                        terminate_process_tree(&mut child);
+                        break;
+                    }
+                    match parse_ytdlp_output_line(task.task_id, &line) {
+                        ParsedOutputLine::Progress(mut p) => {
+                            if !p.filename.is_empty() {
+                                last_download_filename = p.filename.clone();
+                            }
+                            if control.is_paused() {
+                                p.status = "paused".to_string();
+                            }
+                            let _ = tx.send(EngineEvent::Progress(p));
+                        }
+                        ParsedOutputLine::PostProcess { status, processor } => {
+                            if status == "started" {
+                                let _ = tx.send(EngineEvent::Log {
+                                    level: "INFO".to_string(),
+                                    message: format!("Post-processing with {processor}..."),
+                                });
+                                let _ = tx.send(EngineEvent::Progress(ProgressUpdate {
+                                    task_id: task.task_id,
+                                    status: "processing".to_string(),
+                                    filename: format!("Processing: {processor}"),
+                                    downloaded_bytes: 0,
+                                    total_bytes: 0,
+                                    percent: 99.0,
+                                    speed_bytes_per_sec: 0.0,
+                                    eta_secs: 0,
+                                }));
+                            }
+                        }
+                        ParsedOutputLine::Meta {
+                            id,
+                            title,
+                            channel,
+                            duration,
+                            thumbnail,
+                        } => {
+                            if !id.is_empty() {
+                                meta_id = id;
+                            }
+                            if !title.is_empty() {
+                                meta_title = title;
+                            }
+                            if !channel.is_empty() {
+                                meta_channel = channel;
+                            }
+                            if duration > 0 {
+                                meta_duration = duration;
+                            }
+                            if !thumbnail.is_empty() {
+                                meta_thumb = thumbnail;
+                            }
+                        }
+                        ParsedOutputLine::FinalFile(path) => {
+                            final_file = path;
+                        }
+                        ParsedOutputLine::PlainLog(msg) => {
+                            if !msg.is_empty() {
+                                let _ = tx.send(EngineEvent::Log {
+                                    level: "INFO".to_string(),
+                                    message: msg,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            if control.is_cancelled() {
+                terminate_process_tree(&mut child);
+            }
+            let status = child.wait();
+            control.set_active_pid(None);
+
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
+
+            if control.is_cancelled() {
+                let _ = tx.send(EngineEvent::Log {
+                    level: "WARNING".to_string(),
+                    message: format!("Download cancelled: {}", task.url),
+                });
+                break;
+            }
+
+            let succeeded = status.as_ref().map(|s| s.success()).unwrap_or(false);
+            if succeeded {
+                let resolved_path = if !final_file.is_empty() {
+                    final_file
+                } else if !last_download_filename.is_empty() {
+                    PathBuf::from(&out_dir)
+                        .join(&last_download_filename)
+                        .to_string_lossy()
+                        .into_owned()
+                } else {
+                    out_dir.clone()
+                };
+                let file_size = std::fs::metadata(&resolved_path)
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let format_label = match task.mode {
+                    DownloadMode::Video => format!("video ({})", task.video_format),
+                    DownloadMode::Audio => format!("audio ({})", task.audio_format),
+                };
+                let entry = HistoryEntry {
+                    id: if meta_id.is_empty() {
+                        format!("task-{}", task.task_id)
+                    } else {
+                        meta_id
+                    },
+                    url: task.url.clone(),
+                    title: meta_title.clone(),
+                    channel: if meta_channel.is_empty() {
+                        "Unknown".to_string()
+                    } else {
+                        meta_channel
+                    },
+                    duration: meta_duration,
+                    format: format_label,
+                    file_path: resolved_path,
+                    file_size,
+                    thumbnail_url: meta_thumb,
+                    timestamp: now_unix_secs(),
+                    status: "Completed".to_string(),
+                };
+                let _ = tx.send(EngineEvent::Log {
+                    level: "SUCCESS".to_string(),
+                    message: format!("Download completed: {meta_title}"),
+                });
+                let _ = tx.send(EngineEvent::TaskFinished {
+                    task_id: task.task_id,
+                    entry,
+                });
+            } else {
+                let err_summary = stderr_lines
+                    .lock()
+                    .ok()
+                    .and_then(|v| v.last().cloned())
+                    .unwrap_or_else(|| match status {
+                        Ok(s) => format!("yt-dlp exited with code {s}"),
+                        Err(e) => format!("Wait error: {e}"),
+                    });
+                let _ = tx.send(EngineEvent::Log {
+                    level: "ERROR".to_string(),
+                    message: format!("Download failed for {}: {}", task.url, err_summary),
+                });
+                let _ = tx.send(EngineEvent::TaskFailed {
+                    task_id: task.task_id,
+                    url: task.url.clone(),
+                    error: err_summary,
+                });
+                if !continue_on_error {
+                    break;
+                }
+            }
+        }
+
+        let _ = tx.send(EngineEvent::BatchFinished {
+            cancelled: control.is_cancelled(),
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_task(mode: DownloadMode) -> DownloadTask {
+        DownloadTask {
+            task_id: 7,
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(),
+            title: "Test Video".to_string(),
+            channel: "Test Channel".to_string(),
+            thumbnail_url: String::new(),
+            mode,
+            video_quality: "1080p".to_string(),
+            video_format: "mkv".to_string(),
+            audio_format: "flac".to_string(),
+            audio_bitrate: "320k".to_string(),
+            embed_thumbnail: true,
+            embed_metadata: true,
+            embed_chapters: true,
+            embed_subtitles: true,
+            download_playlist: false,
+            download_dir: "/tmp/dl".to_string(),
+            filename_template: "%(title)s.%(ext)s".to_string(),
+        }
+    }
+
+    #[test]
+    fn build_download_args_wires_sponsorblock_subs_custom_args_and_video_mode() {
+        let cfg = AppConfig {
+            write_subtitles: true,
+            auto_subtitles: true,
+            subtitles_languages: "en, es".to_string(),
+            sponsorblock_enabled: true,
+            sponsorblock_categories: vec!["sponsor".to_string(), "intro".to_string()],
+            custom_args: "--geo-bypass --extractor-args \"youtube:player_client=web\"".to_string(),
+            proxy: "socks5://127.0.0.1:1080".to_string(),
+            rate_limit: "5M".to_string(),
+            concurrent_fragments: 8,
+            ..Default::default()
+        };
+
+        let ff = PathBuf::from("/usr/bin/ffmpeg");
+        let task = sample_task(DownloadMode::Video);
+        let args = build_download_args(&task, &cfg, Some(&ff));
+
+        assert!(args.contains(&"--no-playlist".to_string()));
+        assert!(args.contains(&"--merge-output-format".to_string()));
+        assert!(args.contains(&"mkv".to_string()));
+        assert!(
+            args.contains(&"bestvideo[height<=1080]+bestaudio/best[height<=1080]/best".to_string())
+        );
+        assert!(args.contains(&"--sponsorblock-remove".to_string()));
+        assert!(args.contains(&"sponsor,intro".to_string()));
+        assert!(args.contains(&"--sub-langs".to_string()));
+        assert!(args.contains(&"en,es".to_string()));
+        assert!(args.contains(&"--embed-subs".to_string()));
+        assert!(args.contains(&"--geo-bypass".to_string()));
+        assert!(args.contains(&"youtube:player_client=web".to_string()));
+        assert!(args.contains(&"--limit-rate".to_string()));
+        assert!(args.contains(&"5M".to_string()));
+        assert!(args.contains(&"--concurrent-fragments".to_string()));
+        assert!(args.contains(&"8".to_string()));
+        assert_eq!(args.last().unwrap(), &task.url);
+    }
+
+    #[test]
+    fn build_download_args_audio_mode_and_playlist() {
+        let cfg = AppConfig::default();
+        let mut task = sample_task(DownloadMode::Audio);
+        task.download_playlist = true;
+        let args = build_download_args(&task, &cfg, None);
+
+        assert!(args.contains(&"--yes-playlist".to_string()));
+        assert!(args.contains(&"--ignore-errors".to_string()));
+        assert!(args.contains(&"-x".to_string()));
+        assert!(args.contains(&"--audio-format".to_string()));
+        assert!(args.contains(&"flac".to_string()));
+        assert!(args.contains(&"--audio-quality".to_string()));
+        assert!(args.contains(&"320K".to_string()));
+    }
+
+    #[test]
+    fn parse_ytdlp_progress_and_final_file() {
+        let line = "YTMPEG_PROG|downloading|5242880|10485760|NA|1048576.0|5|/tmp/video.mp4";
+        match parse_ytdlp_output_line(42, line) {
+            ParsedOutputLine::Progress(p) => {
+                assert_eq!(p.task_id, 42);
+                assert_eq!(p.status, "downloading");
+                assert_eq!(p.downloaded_bytes, 5242880);
+                assert_eq!(p.total_bytes, 10485760);
+                assert!((p.percent - 50.0).abs() < 0.01);
+                assert_eq!(p.eta_secs, 5);
+                assert_eq!(p.filename, "video.mp4");
+            }
+            _ => panic!("Expected progress update"),
+        }
+
+        match parse_ytdlp_output_line(42, "YTMPEG_FILE|/tmp/final_merged.mkv") {
+            ParsedOutputLine::FinalFile(f) => assert_eq!(f, "/tmp/final_merged.mkv"),
+            _ => panic!("Expected final file path"),
+        }
+    }
+
+    #[test]
+    fn parse_media_info_deduplicates_and_sorts_formats() {
+        let json = r#"{
+            "id": "abc123",
+            "title": "Sample Video",
+            "uploader": "Channel X",
+            "duration": 125.4,
+            "view_count": 9001,
+            "thumbnail": "https://example.com/thumb.jpg",
+            "formats": [
+                {"format_id": "18", "height": 360, "fps": 30, "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a"},
+                {"format_id": "137", "height": 1080, "fps": 30, "ext": "mp4", "vcodec": "avc1", "acodec": "none"},
+                {"format_id": "248", "height": 1080, "fps": 30, "ext": "webm", "vcodec": "vp9", "acodec": "none"},
+                {"format_id": "299", "height": 1080, "fps": 60, "ext": "mp4", "vcodec": "avc1", "acodec": "none"},
+                {"format_id": "140", "height": null, "ext": "m4a", "vcodec": "none", "acodec": "mp4a"}
+            ]
+        }"#;
+
+        let info = parse_media_info_json("https://example.com/v", json).unwrap();
+        assert_eq!(info.title, "Sample Video");
+        assert_eq!(info.duration, 125);
+        assert!(!info.is_playlist);
+        assert_eq!(info.formats.len(), 3);
+        assert_eq!(info.formats[0].resolution, "1080p60");
+        assert_eq!(info.formats[1].resolution, "1080p");
+        assert_eq!(info.formats[2].resolution, "360p");
+    }
+}
