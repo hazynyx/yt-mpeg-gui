@@ -7,7 +7,9 @@ pub mod updater;
 
 use crate::icons::{paint_icon, VectorIcon};
 use crate::theme::ThemePalette;
-use egui::{Color32, CornerRadius, Response, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Color32, CornerRadius, Response, RichText, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType,
+};
 
 pub fn icon_button(
     ui: &mut Ui,
@@ -163,6 +165,79 @@ pub fn clickable_badge(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+pub fn themed_progress_bar(
+    ui: &mut Ui,
+    fraction: f32,
+    width: f32,
+    height: f32,
+    text: Option<&str>,
+    p: &ThemePalette,
+) -> Response {
+    let frac = if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let size = Vec2::new(width.max(24.0), height.max(8.0));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+
+    response.widget_info(|| {
+        let mut info = if let Some(lbl) = text {
+            WidgetInfo::labeled(WidgetType::ProgressIndicator, ui.is_enabled(), lbl)
+        } else {
+            WidgetInfo::new(WidgetType::ProgressIndicator)
+        };
+        info.value = Some((frac as f64 * 100.0).floor());
+        info
+    });
+
+    if ui.is_rect_visible(rect) {
+        let radius = (rect.height() * 0.5).min(6.0);
+        let cr = CornerRadius::same(radius.round() as u8);
+        let track_bg = Color32::from_rgb(28, 32, 42);
+
+        ui.painter().rect(
+            rect,
+            cr,
+            track_bg,
+            Stroke::new(1.0_f32, p.border),
+            egui::StrokeKind::Middle,
+        );
+
+        if frac > 0.0 {
+            let inner = rect.shrink(1.0);
+            if inner.width() > 0.0 && inner.height() > 0.0 {
+                let fill_w = (inner.width() * frac).max(inner.height().min(inner.width()));
+                let fill_rect =
+                    egui::Rect::from_min_size(inner.min, Vec2::new(fill_w, inner.height()));
+                let fill_cr = CornerRadius::same((radius - 1.0).max(1.0).round() as u8);
+                let fill_col = if frac >= 1.0 {
+                    Color32::from_rgb(22, 138, 78)
+                } else {
+                    p.accent_border
+                };
+                ui.painter()
+                    .with_clip_rect(inner)
+                    .rect_filled(fill_rect, fill_cr, fill_col);
+            }
+        }
+
+        if let Some(lbl) = text {
+            let font_size = (rect.height() * 0.65).clamp(10.0, 12.5);
+            let font_id = egui::FontId::proportional(font_size);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(lbl.to_string(), font_id, Color32::WHITE);
+            let pos = rect.center() - galley.size() * 0.5;
+            ui.painter()
+                .with_clip_rect(rect)
+                .galley(pos, galley, Color32::WHITE);
+        }
+    }
+
+    response
+}
+
 pub fn format_bytes(bytes: u64) -> String {
     if bytes == 0 {
         return "0 B".to_string();
@@ -225,4 +300,47 @@ pub fn format_views(views: u64) -> String {
     }
     let formatted: String = out.chars().rev().collect();
     format!("{formatted} views")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ThemeAccent;
+
+    #[test]
+    fn themed_progress_bar_allocates_exact_dimensions_and_clamps_bounds() {
+        let ctx = egui::Context::default();
+        let palette = ThemePalette::for_accent(ThemeAccent::DarkPurple);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 200.0),
+            )),
+            ..Default::default()
+        };
+
+        let mut rects = Vec::new();
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for &val in &[0.0_f32, 0.5, 1.0, -0.5, 1.5, f32::NAN] {
+                    let resp = themed_progress_bar(ui, val, 136.0, 11.0, None, &palette);
+                    rects.push(resp.rect);
+                }
+            });
+        });
+
+        assert_eq!(rects.len(), 6);
+        for r in rects {
+            assert!(
+                (r.width() - 136.0).abs() < 0.5,
+                "expected width 136.0, got {}",
+                r.width()
+            );
+            assert!(
+                (r.height() - 11.0).abs() < 0.5,
+                "expected height 11.0, got {}",
+                r.height()
+            );
+        }
+    }
 }

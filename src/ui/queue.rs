@@ -1,7 +1,7 @@
 use crate::config::AppConfig;
 use crate::icons::VectorIcon;
 use crate::theme::{card_frame, ThemePalette};
-use crate::ui::{icon_button, status_badge};
+use crate::ui::{icon_button, status_badge, themed_progress_bar};
 use crate::ytdlp::{allocate_task_id, DownloadMode, DownloadTask};
 use egui::{Color32, RichText, ScrollArea, Ui};
 
@@ -466,12 +466,13 @@ pub fn render_queue_tab(
                                             move_swap = Some((idx, idx - 1));
                                         }
 
-                                        ui.add_sized(
-                                            [140.0, 16.0],
-                                            egui::ProgressBar::new(
-                                                (item.progress / 100.0).clamp(0.0, 1.0),
-                                            )
-                                            .text(format!("{:.0}%", item.progress)),
+                                        themed_progress_bar(
+                                            ui,
+                                            (item.progress / 100.0).clamp(0.0, 1.0),
+                                            140.0,
+                                            18.0,
+                                            Some(&format!("{:.0}%", item.progress)),
+                                            p,
                                         );
                                     },
                                 );

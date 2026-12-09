@@ -1,6 +1,6 @@
 use crate::icons::{icon_widget, VectorIcon};
 use crate::theme::{card_frame, ThemePalette};
-use crate::ui::{icon_button, status_badge};
+use crate::ui::{icon_button, status_badge, themed_progress_bar};
 use crate::updater::{
     relaunch_self_and_exit, ComponentStatus, FullUpdateSnapshot, UpdateComponent, APP_VERSION,
 };
@@ -423,10 +423,14 @@ fn render_component_card(
 
         if prog.percent > 0.0 || !prog.status.is_empty() || !prog.result_message.is_empty() {
             ui.add_space(6.0);
-            ui.add(
-                egui::ProgressBar::new((prog.percent / 100.0).clamp(0.0, 1.0))
-                    .desired_height(14.0)
-                    .text(format!("{:.0}%", prog.percent)),
+            let bar_w = ui.available_width();
+            themed_progress_bar(
+                ui,
+                (prog.percent / 100.0).clamp(0.0, 1.0),
+                bar_w,
+                16.0,
+                Some(&format!("{:.0}%", prog.percent)),
+                p,
             );
             ui.horizontal(|ui| {
                 let msg = if !prog.result_message.is_empty() {

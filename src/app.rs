@@ -14,7 +14,7 @@ use crate::ui::logs::{render_logs_tab, LogsState};
 use crate::ui::queue::{render_queue_tab, QueueAction, QueueItemStatus, QueueState};
 use crate::ui::settings::{render_settings_tab, SettingsAction, SettingsState};
 use crate::ui::updater::{render_updater_tab, UpdaterAction, UpdaterState};
-use crate::ui::{clickable_badge, icon_button};
+use crate::ui::{clickable_badge, icon_button, themed_progress_bar};
 use crate::updater::{
     cleanup_old_self_update_file, spawn_check_updates, spawn_update_components, UpdateComponent,
     UpdaterEvent, APP_VERSION,
@@ -761,10 +761,7 @@ impl eframe::App for YtMpegApp {
                                 .strong()
                                 .color(p.text_primary),
                         );
-                        ui.add_sized(
-                            [130.0, 12.0],
-                            egui::ProgressBar::new(self.status_bar_progress),
-                        );
+                        themed_progress_bar(ui, self.status_bar_progress, 136.0, 11.0, None, &p);
                         ui.label(
                             RichText::new("Total Progress:")
                                 .size(11.5)
