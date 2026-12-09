@@ -45,12 +45,19 @@ pub fn resume_process_tree(pid: u32) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-pub fn terminate_process_tree(child: &mut Child) {
-    let pgid = child.id() as libc::pid_t;
+pub fn terminate_pid_tree(root_pid: u32) {
+    let pgid = root_pid as libc::pid_t;
     unsafe {
-        let _ = libc::killpg(pgid, libc::SIGCONT);
         let _ = libc::killpg(pgid, libc::SIGKILL);
+        let _ = libc::killpg(pgid, libc::SIGCONT);
+        let _ = libc::kill(pgid, libc::SIGKILL);
+        let _ = libc::kill(pgid, libc::SIGCONT);
     }
+}
+
+#[cfg(unix)]
+pub fn terminate_process_tree(child: &mut Child) {
+    terminate_pid_tree(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -166,13 +173,11 @@ pub fn resume_process_tree(pid: u32) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-pub fn terminate_process_tree(child: &mut Child) {
+pub fn terminate_pid_tree(root_pid: u32) {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
 
-    let root_pid = child.id();
     let pids = collect_descendant_pids(root_pid);
-    let _ = set_threads_suspended(&pids, false);
     for pid in pids.into_iter().rev() {
         let h = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
         if !h.is_null() {
@@ -182,6 +187,11 @@ pub fn terminate_process_tree(child: &mut Child) {
             }
         }
     }
+}
+
+#[cfg(windows)]
+pub fn terminate_process_tree(child: &mut Child) {
+    terminate_pid_tree(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }

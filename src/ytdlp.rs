@@ -1,7 +1,8 @@
 use crate::config::{now_unix_secs, AppConfig, HistoryEntry};
 use crate::paths::{find_ffmpeg_binary, find_ytdlp_binary};
 use crate::process_ctrl::{
-    configure_child_process, resume_process_tree, suspend_process_tree, terminate_process_tree,
+    configure_child_process, resume_process_tree, suspend_process_tree, terminate_pid_tree,
+    terminate_process_tree,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -193,9 +194,10 @@ impl WorkerControl {
 
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
-        if self.paused.swap(false, Ordering::SeqCst) {
-            if let Some(pid) = *self.active_pid.lock().unwrap() {
-                let _ = resume_process_tree(pid);
+        self.paused.store(false, Ordering::SeqCst);
+        if let Ok(guard) = self.active_pid.lock() {
+            if let Some(pid) = *guard {
+                terminate_pid_tree(pid);
             }
         }
     }
@@ -235,6 +237,27 @@ pub fn build_analyze_args(
     args
 }
 
+pub fn supports_thumbnail_embedding(task: &DownloadTask) -> bool {
+    let target = match task.mode {
+        DownloadMode::Video => task.video_format.trim().to_ascii_lowercase(),
+        DownloadMode::Audio => task.audio_format.trim().to_ascii_lowercase(),
+    };
+    matches!(
+        target.as_str(),
+        "" | "auto"
+            | "mp4"
+            | "mkv"
+            | "mka"
+            | "mov"
+            | "m4v"
+            | "m4a"
+            | "mp3"
+            | "flac"
+            | "opus"
+            | "ogg"
+    )
+}
+
 pub fn build_download_args(
     task: &DownloadTask,
     cfg: &AppConfig,
@@ -242,6 +265,9 @@ pub fn build_download_args(
 ) -> Vec<String> {
     let mut args = vec![
         "--newline".to_string(),
+        "--progress".to_string(),
+        "--no-quiet".to_string(),
+        "--no-simulate".to_string(),
         "--continue".to_string(),
         "--no-color".to_string(),
     ];
@@ -322,7 +348,7 @@ pub fn build_download_args(
         }
     }
 
-    if task.embed_thumbnail {
+    if task.embed_thumbnail && supports_thumbnail_embedding(task) {
         args.push("--embed-thumbnail".to_string());
         args.push("--convert-thumbnails".to_string());
         args.push("jpg".to_string());
@@ -397,7 +423,7 @@ pub fn build_download_args(
     args.push("postprocess:YTMPEG_PP|%(progress.status)s|%(progress.postprocessor)s".to_string());
     args.push("--print".to_string());
     args.push(
-        "before_dl:YTMPEG_META|%(id)s|%(title)s|%(uploader,channel)s|%(duration)s|%(thumbnail)s"
+        r#"before_dl:YTMPEG_META_JSON|{"id":%(id)j,"title":%(title)j,"channel":%(uploader,channel)j,"duration":%(duration)j,"thumbnail":%(thumbnail)j}"#
             .to_string(),
     );
     args.push("--print".to_string());
@@ -541,6 +567,24 @@ pub fn parse_media_info_json(url: &str, json_str: &str) -> Result<MediaInfo, Str
                 .and_then(|u| u.as_str())
                 .map(str::to_string)
         })
+        .or_else(|| {
+            v.get("entries")
+                .and_then(|x| x.as_array())
+                .and_then(|a| a.first())
+                .and_then(|e| {
+                    e.get("thumbnail")
+                        .and_then(|u| u.as_str())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            e.get("thumbnails")
+                                .and_then(|t| t.as_array())
+                                .and_then(|arr| arr.last())
+                                .and_then(|t| t.get("url"))
+                                .and_then(|u| u.as_str())
+                                .map(str::to_string)
+                        })
+                })
+        })
         .unwrap_or_default();
     let view_count = v.get("view_count").and_then(|x| x.as_u64()).unwrap_or(0);
     let id = v
@@ -650,6 +694,29 @@ pub fn parse_ytdlp_output_line(task_id: u64, line: &str) -> ParsedOutputLine {
             return ParsedOutputLine::PostProcess {
                 status: parts[0].trim().to_string(),
                 processor: parts[1].trim().to_string(),
+            };
+        }
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("YTMPEG_META_JSON|") {
+        if let Ok(v) = serde_json::from_str::<Value>(rest) {
+            let get_str = |key: &str| -> String {
+                v.get(key)
+                    .and_then(|x| x.as_str())
+                    .map(clean_na)
+                    .unwrap_or_default()
+            };
+            let duration = v
+                .get("duration")
+                .and_then(|x| x.as_f64())
+                .map(|x| x.max(0.0).round() as u64)
+                .unwrap_or(0);
+            return ParsedOutputLine::Meta {
+                id: get_str("id"),
+                title: get_str("title"),
+                channel: get_str("channel"),
+                duration,
+                thumbnail: get_str("thumbnail"),
             };
         }
     }
@@ -795,8 +862,21 @@ pub fn spawn_download_worker(
         }
 
         for task in tasks {
+            while control.is_paused() && !control.is_cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
             if control.is_cancelled() {
                 break;
+            }
+
+            if task.embed_thumbnail && !supports_thumbnail_embedding(&task) {
+                let _ = tx.send(EngineEvent::Log {
+                    level: "WARNING".to_string(),
+                    message: format!(
+                        "Skipping thumbnail embedding for {} (unsupported by yt-dlp for this format).",
+                        task.format_summary()
+                    ),
+                });
             }
 
             let out_dir = if task.download_dir.trim().is_empty() {
@@ -855,6 +935,12 @@ pub fn spawn_download_worker(
 
             let pid = child.id();
             control.set_active_pid(Some(pid));
+            if control.is_paused() && !control.is_cancelled() {
+                let _ = suspend_process_tree(pid);
+            }
+            if control.is_cancelled() {
+                terminate_pid_tree(pid);
+            }
 
             let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
             let stderr_handle = child.stderr.take().map(|err_pipe| {
@@ -1110,6 +1196,10 @@ mod tests {
         let task = sample_task(DownloadMode::Video);
         let args = build_download_args(&task, &cfg, Some(&ff));
 
+        assert!(args.contains(&"--progress".to_string()));
+        assert!(args.contains(&"--no-quiet".to_string()));
+        assert!(args.contains(&"--no-simulate".to_string()));
+        assert!(args.contains(&"--embed-thumbnail".to_string()));
         assert!(args.contains(&"--no-playlist".to_string()));
         assert!(args.contains(&"--merge-output-format".to_string()));
         assert!(args.contains(&"mkv".to_string()));
@@ -1128,6 +1218,83 @@ mod tests {
         assert!(args.contains(&"--concurrent-fragments".to_string()));
         assert!(args.contains(&"8".to_string()));
         assert_eq!(args.last().unwrap(), &task.url);
+    }
+
+    #[test]
+    fn build_download_args_skips_embed_thumbnail_on_incompatible_containers() {
+        let cfg = AppConfig::default();
+        let mut webm_task = sample_task(DownloadMode::Video);
+        webm_task.video_format = "webm".to_string();
+        let webm_args = build_download_args(&webm_task, &cfg, None);
+        assert!(!webm_args.contains(&"--embed-thumbnail".to_string()));
+
+        let mut wav_task = sample_task(DownloadMode::Audio);
+        wav_task.audio_format = "wav".to_string();
+        let wav_args = build_download_args(&wav_task, &cfg, None);
+        assert!(!wav_args.contains(&"--embed-thumbnail".to_string()));
+
+        let mut mp3_task = sample_task(DownloadMode::Audio);
+        mp3_task.audio_format = "mp3".to_string();
+        let mp3_args = build_download_args(&mp3_task, &cfg, None);
+        assert!(mp3_args.contains(&"--embed-thumbnail".to_string()));
+    }
+
+    #[test]
+    fn parse_ytdlp_meta_json_preserves_pipes_and_quotes() {
+        let line = r#"YTMPEG_META_JSON|{"id":"xyz","title":"Artist | Song \"Live\"","channel":"Channel | Official","duration":195.6,"thumbnail":"https://example.com/t.jpg"}"#;
+        match parse_ytdlp_output_line(1, line) {
+            ParsedOutputLine::Meta {
+                id,
+                title,
+                channel,
+                duration,
+                thumbnail,
+            } => {
+                assert_eq!(id, "xyz");
+                assert_eq!(title, r#"Artist | Song "Live""#);
+                assert_eq!(channel, "Channel | Official");
+                assert_eq!(duration, 196);
+                assert_eq!(thumbnail, "https://example.com/t.jpg");
+            }
+            _ => panic!("Expected Meta variant"),
+        }
+    }
+
+    #[test]
+    fn worker_control_can_pause_resume_and_cancel_real_child_immediately() {
+        let mut cmd = if cfg!(target_os = "windows") {
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        configure_child_process(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn sleep child");
+        let pid = child.id();
+
+        let ctrl = WorkerControl::new();
+        ctrl.set_active_pid(Some(pid));
+
+        // Pause
+        assert!(ctrl.toggle_pause().unwrap());
+        assert!(ctrl.is_paused());
+        // Resume
+        assert!(!ctrl.toggle_pause().unwrap());
+        assert!(!ctrl.is_paused());
+        // Cancel kills process immediately instead of waiting 30s
+        let started = std::time::Instant::now();
+        ctrl.cancel();
+        let status = child.wait().expect("wait cancelled child");
+        ctrl.set_active_pid(None);
+        assert!(!status.success());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "Child cancellation took too long: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
