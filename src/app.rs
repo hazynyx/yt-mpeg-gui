@@ -924,6 +924,8 @@ impl eframe::App for YtMpegApp {
                                 self.downloader.url_input = entry.url;
                                 self.downloader.media_info = None;
                                 self.downloader.analyze_error = None;
+                                self.downloader.thumbnail_texture = None;
+                                self.downloader.thumbnail_loading_url.clear();
                                 self.active_tab = ActiveTab::Downloader;
                             }
                             HistoryAction::Delete { id, timestamp } => {
@@ -953,6 +955,10 @@ impl eframe::App for YtMpegApp {
                                 self.downloader.download_dir = new_cfg.download_dir.clone();
                                 self.downloader.filename_template =
                                     new_cfg.filename_template.clone();
+                                self.downloader.embed_thumbnail = new_cfg.embed_thumbnail;
+                                self.downloader.embed_metadata = new_cfg.embed_metadata;
+                                self.downloader.embed_chapters = new_cfg.embed_chapters;
+                                self.downloader.embed_subtitles = new_cfg.embed_subtitles;
                                 if let Err(e) = self.storage.save_config(&self.config) {
                                     self.settings.notice = format!("Failed to save config: {e}");
                                     self.logs

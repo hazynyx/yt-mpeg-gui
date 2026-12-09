@@ -208,6 +208,7 @@ pub fn render_downloader_tab(
                     if resp.lost_focus()
                         && ui.input(|i| i.key_pressed(egui::Key::Enter))
                         && !state.is_analyzing
+                        && !state.is_downloading
                         && !state.url_input.trim().is_empty()
                     {
                         action = Some(DownloaderAction::Analyze(
@@ -225,7 +226,7 @@ pub fn render_downloader_tab(
                                 if !trimmed.is_empty() {
                                     state.url_input = trimmed.clone();
                                     state.notice.clear();
-                                    if !state.is_analyzing {
+                                    if !state.is_analyzing && !state.is_downloading {
                                         action = Some(DownloaderAction::Analyze(trimmed));
                                     }
                                 }
@@ -580,10 +581,11 @@ pub fn render_downloader_tab(
                         .on_hover_text("Choose output folder")
                         .clicked()
                     {
-                        if let Some(dir) = rfd::FileDialog::new()
-                            .set_directory(&state.download_dir)
-                            .pick_folder()
-                        {
+                        let mut dlg = rfd::FileDialog::new();
+                        if Path::new(&state.download_dir).is_dir() {
+                            dlg = dlg.set_directory(&state.download_dir);
+                        }
+                        if let Some(dir) = dlg.pick_folder() {
                             state.download_dir = dir.to_string_lossy().into_owned();
                         }
                     }

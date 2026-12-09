@@ -150,47 +150,58 @@ pub fn render_history_tab(
 
                 card_frame(p).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            let title = if item.title.is_empty() {
-                                item.url.clone()
-                            } else {
-                                item.title.clone()
-                            };
-                            ui.label(
-                                RichText::new(title)
-                                    .strong()
-                                    .size(13.5)
-                                    .color(p.text_primary),
-                            );
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(format!("{} | {}", item.channel, date_str))
-                                        .size(11.5)
-                                        .color(p.text_muted),
+                        let left_w = (ui.available_width() - 360.0).max(220.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(left_w, 0.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                let title = if item.title.is_empty() {
+                                    item.url.clone()
+                                } else {
+                                    item.title.clone()
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(title)
+                                            .strong()
+                                            .size(13.5)
+                                            .color(p.text_primary),
+                                    )
+                                    .wrap(),
                                 );
-                                status_badge(
-                                    ui,
-                                    &item.format,
-                                    p.accent,
-                                    p.accent_soft,
-                                    p.accent_border,
-                                );
-                                if item.file_size > 0 {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(
-                                        RichText::new(format_bytes(item.file_size))
+                                        RichText::new(format!("{} | {}", item.channel, date_str))
                                             .size(11.5)
                                             .color(p.text_muted),
                                     );
+                                    status_badge(
+                                        ui,
+                                        &item.format,
+                                        p.accent,
+                                        p.accent_soft,
+                                        p.accent_border,
+                                    );
+                                    if item.file_size > 0 {
+                                        ui.label(
+                                            RichText::new(format_bytes(item.file_size))
+                                                .size(11.5)
+                                                .color(p.text_muted),
+                                        );
+                                    }
+                                });
+                                if !item.file_path.is_empty() {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&item.file_path).size(11.0).color(
+                                                if file_exists { p.text_muted } else { p.warning },
+                                            ),
+                                        )
+                                        .wrap(),
+                                    );
                                 }
-                            });
-                            if !item.file_path.is_empty() {
-                                ui.label(
-                                    RichText::new(&item.file_path)
-                                        .size(11.0)
-                                        .color(if file_exists { p.text_muted } else { p.warning }),
-                                );
-                            }
-                        });
+                            },
+                        );
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if icon_button(ui, VectorIcon::Trash, "", p, None)

@@ -380,28 +380,39 @@ pub fn render_queue_tab(
                                     .size(11.5)
                                     .color(p.text_muted),
                                 );
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(&item.task.title)
-                                            .strong()
-                                            .color(p.text_primary),
-                                    );
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(
-                                            RichText::new(item.task.format_summary())
-                                                .size(11.5)
-                                                .color(p.accent),
+                                let left_w = (ui.available_width() - 320.0).max(200.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(left_w, 0.0),
+                                    egui::Layout::top_down(egui::Align::LEFT),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&item.task.title)
+                                                    .strong()
+                                                    .color(p.text_primary),
+                                            )
+                                            .wrap(),
                                         );
-                                        status_badge(ui, item.status.label(), fg, bg, border);
-                                        if !item.error_message.is_empty() {
+                                        ui.horizontal_wrapped(|ui| {
                                             ui.label(
-                                                RichText::new(&item.error_message)
-                                                    .size(11.0)
-                                                    .color(p.danger),
+                                                RichText::new(item.task.format_summary())
+                                                    .size(11.5)
+                                                    .color(p.accent),
                                             );
-                                        }
-                                    });
-                                });
+                                            status_badge(ui, item.status.label(), fg, bg, border);
+                                            if !item.error_message.is_empty() {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&item.error_message)
+                                                            .size(11.0)
+                                                            .color(p.danger),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            }
+                                        });
+                                    },
+                                );
 
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),

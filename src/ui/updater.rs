@@ -321,71 +321,79 @@ fn render_component_card(
 
     card_frame(p).show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new(title)
-                        .size(13.5)
-                        .strong()
-                        .color(p.text_primary),
-                );
-                ui.label(RichText::new(description).size(11.5).color(p.text_muted));
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    let installed = if status.installed_version.is_empty() {
-                        "Checking..."
-                    } else {
-                        &status.installed_version
-                    };
-                    let latest = if status.latest_version.is_empty() {
-                        "Unknown"
-                    } else {
-                        &status.latest_version
-                    };
-
+            let left_w = (ui.available_width() - 200.0).max(240.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_w, 0.0),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
                     ui.label(
-                        RichText::new(format!("Installed: {installed}"))
-                            .size(12.0)
+                        RichText::new(title)
+                            .size(13.5)
+                            .strong()
                             .color(p.text_primary),
                     );
-                    ui.add_space(12.0);
-                    ui.label(
-                        RichText::new(format!("Latest: {latest}"))
-                            .size(12.0)
-                            .color(p.text_muted),
+                    ui.add(
+                        egui::Label::new(RichText::new(description).size(11.5).color(p.text_muted))
+                            .wrap(),
                     );
-                    ui.add_space(12.0);
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let installed = if status.installed_version.is_empty() {
+                            "Checking..."
+                        } else {
+                            &status.installed_version
+                        };
+                        let latest = if status.latest_version.is_empty() {
+                            "Unknown"
+                        } else {
+                            &status.latest_version
+                        };
 
-                    if is_checking {
-                        status_badge(ui, "Checking...", p.text_muted, p.bg_input, p.border);
-                    } else if let Some(ref err) = status.check_error {
-                        status_badge(
-                            ui,
-                            &format!("Check Error: {err}"),
-                            p.warning,
-                            p.warning_bg,
-                            p.warning,
+                        ui.label(
+                            RichText::new(format!("Installed: {installed}"))
+                                .size(12.0)
+                                .color(p.text_primary),
                         );
-                    } else if status.is_missing {
-                        status_badge(
-                            ui,
-                            "Missing (Install Required)",
-                            p.danger,
-                            p.danger_bg,
-                            p.danger,
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(format!("Latest: {latest}"))
+                                .size(12.0)
+                                .color(p.text_muted),
                         );
-                    } else if status.update_available {
-                        status_badge(
-                            ui,
-                            "Update Available",
-                            p.accent,
-                            p.accent_soft,
-                            p.accent_border,
-                        );
-                    } else {
-                        status_badge(ui, "Up to Date", p.success, p.success_bg, p.success);
-                    }
-                });
-            });
+                        ui.add_space(12.0);
+
+                        if is_checking {
+                            status_badge(ui, "Checking...", p.text_muted, p.bg_input, p.border);
+                        } else if let Some(ref err) = status.check_error {
+                            status_badge(
+                                ui,
+                                &format!("Check Error: {err}"),
+                                p.warning,
+                                p.warning_bg,
+                                p.warning,
+                            );
+                        } else if status.is_missing {
+                            status_badge(
+                                ui,
+                                "Missing (Install Required)",
+                                p.danger,
+                                p.danger_bg,
+                                p.danger,
+                            );
+                        } else if status.update_available {
+                            status_badge(
+                                ui,
+                                "Update Available",
+                                p.accent,
+                                p.accent_soft,
+                                p.accent_border,
+                            );
+                        } else {
+                            status_badge(ui, "Up to Date", p.success, p.success_bg, p.success);
+                        }
+                    });
+                },
+            );
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let can_update = !is_checking && !is_updating && !status.download_url.is_empty();

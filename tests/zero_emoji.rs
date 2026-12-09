@@ -7,11 +7,21 @@ fn is_forbidden_emoji_char(ch: char) -> bool {
         cp,
         0x1F000..=0x1FAFF
             | 0x2600..=0x27BF
+            | 0x231A..=0x231B
             | 0x23E9..=0x23FA
+            | 0x25AA..=0x25AB
             | 0x25B6
             | 0x25C0
+            | 0x25FB..=0x25FE
+            | 0x2B05..=0x2B07
+            | 0x2B1B..=0x2B1C
             | 0x2B50
             | 0x2B55
+            | 0x2139
+            | 0x3030
+            | 0x303D
+            | 0x3297
+            | 0x3299
             | 0xFE0F
             | 0x200D
     )

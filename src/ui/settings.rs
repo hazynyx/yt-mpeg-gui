@@ -60,10 +60,11 @@ pub fn render_settings_tab(
                                     .desired_width(380.0),
                             );
                             if icon_button(ui, VectorIcon::Folder, "Browse...", p, None).clicked() {
-                                if let Some(dir) = rfd::FileDialog::new()
-                                    .set_directory(&state.draft.download_dir)
-                                    .pick_folder()
-                                {
+                                let mut dlg = rfd::FileDialog::new();
+                                if std::path::Path::new(&state.draft.download_dir).is_dir() {
+                                    dlg = dlg.set_directory(&state.draft.download_dir);
+                                }
+                                if let Some(dir) = dlg.pick_folder() {
                                     state.draft.download_dir = dir.to_string_lossy().into_owned();
                                 }
                             }
