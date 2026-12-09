@@ -192,6 +192,12 @@ struct DownloaderLayoutMetrics {
     card4_rect: egui::Rect,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct MidRowHeights {
+    card2_natural: f32,
+    card3_natural: f32,
+}
+
 fn render_downloader_tab_inner(
     ui: &mut Ui,
     state: &mut DownloaderState,
@@ -301,7 +307,14 @@ fn render_downloader_tab_inner(
                 let gap = ui.spacing().item_spacing.x;
                 let left_w = ((total_w - gap) * 0.44).clamp(350.0, 540.0);
                 let right_w = (total_w - gap - left_w).max(360.0);
-                let row_min_inner_h = 204.0;
+                let row_id = ui.make_persistent_id("downloader_mid_row_heights");
+                let prev = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<MidRowHeights>(row_id))
+                    .unwrap_or_default();
+                let target_min_inner_h = prev.card2_natural.max(prev.card3_natural).max(180.0);
+                let mut c2_nat = 0.0_f32;
+                let mut c3_nat = 0.0_f32;
 
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(
@@ -309,8 +322,10 @@ fn render_downloader_tab_inner(
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_max_width(left_w);
-                            card2_rect =
-                                render_link_info_card(ui, state, p, Some(row_min_inner_h));
+                            let (r2, nat2) =
+                                render_link_info_card(ui, state, p, Some(target_min_inner_h));
+                            card2_rect = r2;
+                            c2_nat = nat2;
                         },
                     );
                     ui.allocate_ui_with_layout(
@@ -318,19 +333,35 @@ fn render_downloader_tab_inner(
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_max_width(right_w);
-                            let (r3, opt_act) =
-                                render_download_options_card(ui, state, p, Some(row_min_inner_h));
+                            let (r3, nat3, opt_act) = render_download_options_card(
+                                ui,
+                                state,
+                                p,
+                                Some(target_min_inner_h),
+                            );
                             card3_rect = r3;
+                            c3_nat = nat3;
                             if let Some(a) = opt_act {
                                 action = Some(a);
                             }
                         },
                     );
                 });
+
+                let next = MidRowHeights {
+                    card2_natural: c2_nat,
+                    card3_natural: c3_nat,
+                };
+                let next_target = next.card2_natural.max(next.card3_natural).max(180.0);
+                if (next_target - target_min_inner_h).abs() > 1.0 {
+                    ui.ctx().request_repaint();
+                }
+                ui.ctx().data_mut(|d| d.insert_temp(row_id, next));
             } else {
-                card2_rect = render_link_info_card(ui, state, p, None);
+                let (r2, _) = render_link_info_card(ui, state, p, None);
+                card2_rect = r2;
                 ui.add_space(8.0);
-                let (r3, opt_act) = render_download_options_card(ui, state, p, None);
+                let (r3, _, opt_act) = render_download_options_card(ui, state, p, None);
                 card3_rect = r3;
                 if let Some(a) = opt_act {
                     action = Some(a);
@@ -454,37 +485,42 @@ fn render_downloader_tab_inner(
                     themed_progress_bar(ui, frac, inner_w, 18.0, Some(&pct_txt), p);
 
                     ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let speed_str = if state.is_paused {
-                            "Speed: 0.0 KB/s (Paused)".to_string()
-                        } else {
-                            format!("Speed: {}", format_speed(state.progress_speed))
-                        };
-                        let eta_str = if state.is_paused {
-                            "ETA: Paused".to_string()
-                        } else if state.progress_eta > 0 {
-                            format!("ETA: {}", format_duration(state.progress_eta))
-                        } else {
-                            "ETA: --:--".to_string()
-                        };
-                        let size_str = if state.progress_total > 0 {
-                            format!(
-                                "Size: {} / {}",
-                                format_bytes(state.progress_downloaded),
-                                format_bytes(state.progress_total)
-                            )
-                        } else {
-                            format!("Size: {}", format_bytes(state.progress_downloaded))
-                        };
+                    let speed_str = if state.is_paused {
+                        "Speed: 0.0 KB/s (Paused)".to_string()
+                    } else {
+                        format!("Speed: {}", format_speed(state.progress_speed))
+                    };
+                    let eta_str = if state.is_paused {
+                        "ETA: Paused".to_string()
+                    } else if state.progress_eta > 0 {
+                        format!("ETA: {}", format_duration(state.progress_eta))
+                    } else {
+                        "ETA: --:--".to_string()
+                    };
+                    let size_str = if state.progress_total > 0 {
+                        format!(
+                            "Size: {} / {}",
+                            format_bytes(state.progress_downloaded),
+                            format_bytes(state.progress_total)
+                        )
+                    } else {
+                        format!("Size: {}", format_bytes(state.progress_downloaded))
+                    };
 
-                        ui.label(RichText::new(speed_str).color(p.text_muted).size(12.0));
-                        ui.add_space(16.0);
-                        ui.label(RichText::new(eta_str).color(p.text_muted).size(12.0));
-                        ui.add_space(16.0);
-                        ui.label(RichText::new(size_str).color(p.text_muted).size(12.0));
+                    let completed_file = state
+                        .last_completed_file
+                        .as_ref()
+                        .filter(|_| !state.is_downloading)
+                        .cloned();
 
-                        if let Some(ref completed) = state.last_completed_file {
-                            if !state.is_downloading {
+                    if let Some(ref completed) = completed_file {
+                        if inner_w >= 580.0 {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&speed_str).color(p.text_muted).size(12.0));
+                                ui.add_space(16.0);
+                                ui.label(RichText::new(&eta_str).color(p.text_muted).size(12.0));
+                                ui.add_space(16.0);
+                                ui.label(RichText::new(&size_str).color(p.text_muted).size(12.0));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -513,21 +549,54 @@ fn render_downloader_tab_inner(
                                         }
                                     },
                                 );
-                            }
+                            });
+                        } else {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&speed_str).color(p.text_muted).size(12.0));
+                                ui.add_space(16.0);
+                                ui.label(RichText::new(&eta_str).color(p.text_muted).size(12.0));
+                                ui.add_space(16.0);
+                                ui.label(RichText::new(&size_str).color(p.text_muted).size(12.0));
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                if Path::new(completed).is_file()
+                                    && icon_button(
+                                        ui,
+                                        VectorIcon::Play,
+                                        "Open File",
+                                        p,
+                                        Some(p.accent_border),
+                                    )
+                                    .clicked()
+                                {
+                                    let _ = open_path_in_os(Path::new(completed));
+                                }
+                                if icon_button(ui, VectorIcon::Folder, "Open Folder", p, None)
+                                    .clicked()
+                                {
+                                    let _ = show_in_file_manager(Path::new(completed));
+                                }
+                            });
                         }
-                    });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(&speed_str).color(p.text_muted).size(12.0));
+                            ui.add_space(16.0);
+                            ui.label(RichText::new(&eta_str).color(p.text_muted).size(12.0));
+                            ui.add_space(16.0);
+                            ui.label(RichText::new(&size_str).color(p.text_muted).size(12.0));
+                        });
+                    }
 
-                    if let Some(ref completed) = state.last_completed_file {
-                        if !state.is_downloading {
-                            ui.add_space(4.0);
-                            status_badge(
-                                ui,
-                                &format!("Saved: {completed}"),
-                                p.success,
-                                p.success_bg,
-                                p.success,
-                            );
-                        }
+                    if let Some(ref completed) = completed_file {
+                        ui.add_space(4.0);
+                        status_badge(
+                            ui,
+                            &format!("Saved: {completed}"),
+                            p.success,
+                            p.success_bg,
+                            p.success,
+                        );
                     }
                 })
                 .response
@@ -550,11 +619,14 @@ fn render_link_info_card(
     state: &mut DownloaderState,
     p: &ThemePalette,
     min_inner_h: Option<f32>,
-) -> egui::Rect {
-    card_frame(p)
+) -> (egui::Rect, f32) {
+    let mut natural_h = 0.0_f32;
+    let rect = card_frame(p)
         .show(ui, |ui| {
             let inner_w = ui.available_width();
             ui.set_min_width(inner_w);
+            ui.spacing_mut().item_spacing.y = 5.0;
+            let top_y = ui.cursor().top();
             if let Some(mh) = min_inner_h {
                 ui.set_min_height(mh);
             }
@@ -568,7 +640,7 @@ fn render_link_info_card(
                         .color(p.text_primary),
                 );
             });
-            ui.add_space(6.0);
+            ui.add_space(2.0);
 
             let (title, uploader, dur, avail_txt, avail_col, views, max_q) = if state.is_analyzing {
                 (
@@ -675,6 +747,7 @@ fn render_link_info_card(
                                 egui::vec2(col1_w, 0.0),
                                 egui::Layout::top_down(egui::Align::LEFT),
                                 |ui| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
                                     ui.label(RichText::new("Title").size(11.0).color(p.text_muted));
                                     ui.add(
                                         egui::Label::new(
@@ -682,7 +755,7 @@ fn render_link_info_card(
                                         )
                                         .wrap(),
                                     );
-                                    ui.add_space(4.0);
+                                    ui.add_space(3.0);
                                     ui.label(
                                         RichText::new("Uploader / Channel")
                                             .size(11.0)
@@ -694,7 +767,7 @@ fn render_link_info_card(
                                         )
                                         .wrap(),
                                     );
-                                    ui.add_space(4.0);
+                                    ui.add_space(3.0);
                                     ui.label(
                                         RichText::new("Duration").size(11.0).color(p.text_muted),
                                     );
@@ -709,6 +782,7 @@ fn render_link_info_card(
                                 egui::vec2(col2_w, 0.0),
                                 egui::Layout::top_down(egui::Align::LEFT),
                                 |ui| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
                                     ui.label(
                                         RichText::new("Availability")
                                             .size(11.0)
@@ -720,7 +794,7 @@ fn render_link_info_card(
                                         )
                                         .wrap(),
                                     );
-                                    ui.add_space(4.0);
+                                    ui.add_space(3.0);
                                     ui.label(
                                         RichText::new("Views / Stats")
                                             .size(11.0)
@@ -732,7 +806,7 @@ fn render_link_info_card(
                                         )
                                         .wrap(),
                                     );
-                                    ui.add_space(4.0);
+                                    ui.add_space(3.0);
                                     ui.label(
                                         RichText::new("Max Quality Detected")
                                             .size(11.0)
@@ -753,7 +827,7 @@ fn render_link_info_card(
 
             if let Some(ref info) = state.media_info {
                 if !info.formats.is_empty() {
-                    ui.add_space(6.0);
+                    ui.add_space(2.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new("Detected Resolutions:")
@@ -780,12 +854,12 @@ fn render_link_info_card(
                 }
 
                 if info.is_playlist {
-                    ui.add_space(6.0);
+                    ui.add_space(2.0);
                     egui::Frame::new()
                         .fill(p.warning_bg)
                         .stroke(egui::Stroke::new(1.0_f32, p.warning))
                         .corner_radius(egui::CornerRadius::same(6))
-                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .inner_margin(egui::Margin::symmetric(10, 5))
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(
@@ -810,9 +884,13 @@ fn render_link_info_card(
                         });
                 }
             }
+
+            natural_h = (ui.cursor().top() - top_y - ui.spacing().item_spacing.y).max(0.0);
         })
         .response
-        .rect
+        .rect;
+
+    (rect, natural_h)
 }
 
 fn render_download_options_card(
@@ -820,13 +898,16 @@ fn render_download_options_card(
     state: &mut DownloaderState,
     p: &ThemePalette,
     min_inner_h: Option<f32>,
-) -> (egui::Rect, Option<DownloaderAction>) {
+) -> (egui::Rect, f32, Option<DownloaderAction>) {
     let mut action: Option<DownloaderAction> = None;
+    let mut natural_h = 0.0_f32;
 
     let rect = card_frame(p)
         .show(ui, |ui| {
             let inner_w = ui.available_width();
             ui.set_min_width(inner_w);
+            ui.spacing_mut().item_spacing.y = 5.0;
+            let top_y = ui.cursor().top();
             if let Some(mh) = min_inner_h {
                 ui.set_min_height(mh);
             }
@@ -847,15 +928,16 @@ fn render_download_options_card(
                     }
                 });
             });
-            ui.add_space(6.0);
+            ui.add_space(2.0);
 
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().interact_size.y = 22.0;
                 ui.label(
                     RichText::new("Download Type:")
                         .strong()
                         .color(p.text_primary),
                 );
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 icon_widget(ui, VectorIcon::Video, 15.0, p.accent);
                 if ui
                     .radio(state.mode == DownloadMode::Video, "Video Download")
@@ -863,7 +945,7 @@ fn render_download_options_card(
                 {
                     state.mode = DownloadMode::Video;
                 }
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 icon_widget(ui, VectorIcon::Audio, 15.0, p.success);
                 if ui
                     .radio(state.mode == DownloadMode::Audio, "Audio Extraction")
@@ -873,9 +955,8 @@ fn render_download_options_card(
                 }
             });
 
-            ui.add_space(4.0);
             if state.mode == DownloadMode::Video {
-                let single_row = inner_w >= 540.0;
+                let single_row = inner_w >= 555.0;
                 if single_row {
                     ui.horizontal(|ui| {
                         ui.label("Video Resolution:");
@@ -908,7 +989,7 @@ fn render_download_options_card(
                 } else {
                     egui::Grid::new("dl_video_opts_grid")
                         .num_columns(2)
-                        .spacing([10.0, 4.0])
+                        .spacing([10.0, 5.0])
                         .show(ui, |ui| {
                             ui.label("Video Resolution:");
                             egui::ComboBox::from_id_salt("dl_video_quality")
@@ -940,7 +1021,7 @@ fn render_download_options_card(
                         });
                 }
             } else {
-                let single_row = inner_w >= 560.0;
+                let single_row = inner_w >= 575.0;
                 if single_row {
                     ui.horizontal(|ui| {
                         ui.label("Audio Format / Codec:");
@@ -973,7 +1054,7 @@ fn render_download_options_card(
                 } else {
                     egui::Grid::new("dl_audio_opts_grid")
                         .num_columns(2)
-                        .spacing([10.0, 4.0])
+                        .spacing([10.0, 5.0])
                         .show(ui, |ui| {
                             ui.label("Audio Format / Codec:");
                             egui::ComboBox::from_id_salt("dl_audio_codec")
@@ -1006,10 +1087,9 @@ fn render_download_options_card(
                 }
             }
 
-            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label("Output Folder:");
-                let edit_w = (ui.available_width() - 52.0).max(100.0);
+                let edit_w = (ui.available_width() - 50.0).max(100.0);
                 ui.add(egui::TextEdit::singleline(&mut state.download_dir).desired_width(edit_w));
                 if icon_button(ui, VectorIcon::Folder, "", p, None)
                     .on_hover_text("Choose output folder")
@@ -1025,7 +1105,6 @@ fn render_download_options_card(
                 }
             });
 
-            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label("Filename Template:");
                 let edit_w = (ui.available_width() - 10.0).max(100.0);
@@ -1034,8 +1113,9 @@ fn render_download_options_card(
                 );
             });
 
-            ui.add_space(6.0);
+            ui.add_space(1.0);
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().interact_size.y = 20.0;
                 ui.checkbox(&mut state.embed_thumbnail, "Embed Thumbnail");
                 ui.checkbox(&mut state.embed_metadata, "Embed Metadata");
                 ui.checkbox(&mut state.embed_chapters, "Chapters");
@@ -1044,11 +1124,13 @@ fn render_download_options_card(
                 });
                 ui.checkbox(&mut state.add_to_queue_on_error, "Add to Queue if errors");
             });
+
+            natural_h = (ui.cursor().top() - top_y - ui.spacing().item_spacing.y).max(0.0);
         })
         .response
         .rect;
 
-    (rect, action)
+    (rect, natural_h, action)
 }
 
 #[cfg(test)]
@@ -1062,7 +1144,7 @@ mod tests {
         panel_size: egui::Vec2,
     ) -> DownloaderLayoutMetrics {
         let ctx = egui::Context::default();
-        let palette = ThemePalette::for_accent(ThemeAccent::DarkPurple);
+        let palette = crate::theme::apply_theme(&ctx, ThemeAccent::DarkPurple);
         let mut metrics = None;
 
         for _ in 0..2 {
@@ -1087,41 +1169,309 @@ mod tests {
         metrics.expect("layout metrics should be populated")
     }
 
+    fn run_full_window_layout_pass(
+        state: &mut DownloaderState,
+        window_size: egui::Vec2,
+    ) -> (DownloaderLayoutMetrics, egui::Rect) {
+        let ctx = egui::Context::default();
+        let palette = crate::theme::apply_theme(&ctx, ThemeAccent::DarkPurple);
+        let mut metrics = None;
+        let mut central_rect = egui::Rect::NOTHING;
+
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, window_size)),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                egui::TopBottomPanel::top("top_header_panel")
+                    .frame(
+                        egui::Frame::new()
+                            .fill(palette.bg_header)
+                            .stroke(egui::Stroke::new(1.0_f32, palette.border))
+                            .inner_margin(egui::Margin::symmetric(14, 10)),
+                    )
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("YT-DLP & FFmpeg GUI Studio")
+                                        .size(15.5)
+                                        .strong(),
+                                );
+                                ui.label(
+                                    RichText::new("Native Rust Media Downloader & Processor")
+                                        .size(11.0),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    crate::ui::clickable_badge(
+                                        ui,
+                                        "App v2.0.1",
+                                        palette.text_muted,
+                                        palette.bg_card,
+                                        palette.border,
+                                    );
+                                    crate::ui::clickable_badge(
+                                        ui,
+                                        "FFmpeg: Ready",
+                                        palette.success,
+                                        palette.success_bg,
+                                        palette.success,
+                                    );
+                                    crate::ui::clickable_badge(
+                                        ui,
+                                        "yt-dlp v2026.12.06",
+                                        palette.success,
+                                        palette.success_bg,
+                                        palette.success,
+                                    );
+                                    icon_button(
+                                        ui,
+                                        VectorIcon::Folder,
+                                        "Downloads",
+                                        &palette,
+                                        None,
+                                    );
+                                },
+                            );
+                        });
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for lbl in [
+                                "Downloader",
+                                "Batch Queue",
+                                "History",
+                                "Settings",
+                                "Logs",
+                                "Updates / About",
+                            ] {
+                                let _ = ui.button(lbl);
+                            }
+                        });
+                    });
+
+                egui::TopBottomPanel::bottom("bottom_status_panel")
+                    .frame(
+                        egui::Frame::new()
+                            .fill(palette.bg_header)
+                            .stroke(egui::Stroke::new(1.0_f32, palette.border))
+                            .inner_margin(egui::Margin::symmetric(14, 6)),
+                    )
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Ready.").size(11.5));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(RichText::new("0.0%").size(11.5).strong());
+                                    themed_progress_bar(ui, 0.0, 136.0, 11.0, None, &palette);
+                                    ui.label(RichText::new("Total Progress:").size(11.5));
+                                },
+                            );
+                        });
+                    });
+
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::new()
+                            .fill(palette.bg_app)
+                            .inner_margin(egui::Margin::same(14)),
+                    )
+                    .show(ctx, |ui| {
+                        central_rect = ui.available_rect_before_wrap();
+                        let (_, m) = render_downloader_tab_inner(ui, state, &palette);
+                        metrics = Some(m);
+                    });
+            });
+        }
+
+        (metrics.expect("layout metrics"), central_rect)
+    }
+
     #[test]
     fn downloader_places_options_beside_link_info_and_fits_without_clipping() {
         let cfg = AppConfig::default();
-        let mut state = DownloaderState::from_config(&cfg);
-        let m = run_layout_pass(&mut state, egui::vec2(1140.0, 640.0));
+        for &mode in &[DownloadMode::Video, DownloadMode::Audio] {
+            let mut state = DownloaderState::from_config(&cfg);
+            state.mode = mode;
+            let (m, central) = run_full_window_layout_pass(&mut state, egui::vec2(1140.0, 780.0));
 
+            assert!(
+                m.card2_rect.right() < m.card3_rect.left(),
+                "expected Card 3 to the right of Card 2 ({mode:?}): card2={:?}, card3={:?}",
+                m.card2_rect,
+                m.card3_rect
+            );
+            assert!(
+                (m.card2_rect.top() - m.card3_rect.top()).abs() < 1.0,
+                "expected Card 2 and Card 3 top edges aligned ({mode:?}): card2={}, card3={}",
+                m.card2_rect.top(),
+                m.card3_rect.top()
+            );
+            assert!(
+                (m.card2_rect.height() - m.card3_rect.height()).abs() < 1.0,
+                "expected Card 2 and Card 3 equal heights ({mode:?}): card2_h={}, card3_h={}",
+                m.card2_rect.height(),
+                m.card3_rect.height()
+            );
+            assert!(
+                (m.card1_rect.right() - m.card3_rect.right()).abs() < 2.0,
+                "card1={:?}, card2={:?}, card3={:?}, card4={:?}",
+                m.card1_rect,
+                m.card2_rect,
+                m.card3_rect,
+                m.card4_rect
+            );
+            assert!(
+                m.card3_rect.right() <= central.right() + 0.5,
+                "card3 overflowed central width ({mode:?}): {} > {}",
+                m.card3_rect.right(),
+                central.right()
+            );
+            assert!(
+                m.card4_rect.bottom() <= central.bottom(),
+                "expected Card 4 to fit inside 1140x780 window ({mode:?}), got bottom={} > central.bottom={}",
+                m.card4_rect.bottom(),
+                central.bottom()
+            );
+        }
+    }
+
+    #[test]
+    fn downloader_handles_width_sweep_populated_state_and_shrink_recovery() {
+        let cfg = AppConfig::default();
+        for &mode in &[DownloadMode::Video, DownloadMode::Audio] {
+            for &(w, h) in &[
+                (1140.0, 780.0),
+                (1100.0, 760.0),
+                (1086.0, 740.0),
+                (1060.0, 720.0),
+                (1046.0, 700.0),
+                (1020.0, 680.0),
+                (920.0, 640.0),
+            ] {
+                let mut state = DownloaderState::from_config(&cfg);
+                state.mode = mode;
+                let (m, central) = run_full_window_layout_pass(&mut state, egui::vec2(w, h));
+                assert!(
+                    m.card2_rect.right() < m.card3_rect.left(),
+                    "overlap at {w}x{h} ({mode:?}): card2={:?}, card3={:?}",
+                    m.card2_rect,
+                    m.card3_rect
+                );
+                assert!(
+                    m.card3_rect.right() <= central.right() + 0.5,
+                    "overflow at {w}x{h} ({mode:?}): card3.right={} > {}",
+                    m.card3_rect.right(),
+                    central.right()
+                );
+                assert!(
+                    (m.card2_rect.height() - m.card3_rect.height()).abs() < 1.0,
+                    "height mismatch at {w}x{h} ({mode:?}): c2={}, c3={}",
+                    m.card2_rect.height(),
+                    m.card3_rect.height()
+                );
+            }
+        }
+
+        // Dynamic height sync & shrink recovery on a single persistent egui::Context
+        let ctx = egui::Context::default();
+        let palette = crate::theme::apply_theme(&ctx, ThemeAccent::DarkPurple);
+        let mut state = DownloaderState::from_config(&cfg);
+        state.media_info = Some(MediaInfo {
+            url: "https://example.com/watch?v=123".to_string(),
+            title: "SuperLongUnbrokenTitleWithoutSpacesOrBreaks_1234567890_ABCDEFGHIJKLMNOPQRSTUVWXYZ_ExtraMetadata".to_string(),
+            uploader: "VeryLongChannelNameWithoutSpacesForWrapStressTesting".to_string(),
+            duration: 3661,
+            duration_string: "01:01:01".to_string(),
+            view_count: 1_234_567,
+            thumbnail: String::new(),
+            is_playlist: true,
+            entry_count: 12,
+            formats: vec![
+                FormatOption {
+                    format_id: "1".to_string(),
+                    resolution: "2160p 4K".to_string(),
+                    height: 2160,
+                    fps: 60,
+                    ext: "mp4".to_string(),
+                    filesize: 0,
+                    vcodec: "av01".to_string(),
+                    acodec: "opus".to_string(),
+                },
+                FormatOption {
+                    format_id: "2".to_string(),
+                    resolution: "1080p".to_string(),
+                    height: 1080,
+                    fps: 60,
+                    ext: "mp4".to_string(),
+                    filesize: 0,
+                    vcodec: "avc1".to_string(),
+                    acodec: "mp4a".to_string(),
+                },
+            ],
+            ..Default::default()
+        });
+        state.last_completed_file = Some(
+            "C:\\Users\\user\\Downloads\\VeryLongFilenameWithoutSpacesOrBreaks_1234567890_ABCDEFGHIJKLMNOPQRSTUVWXYZ_1080p.mp4".to_string(),
+        );
+
+        let run_ctx = |st: &mut DownloaderState| -> DownloaderLayoutMetrics {
+            let mut m_out = None;
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1140.0, 620.0),
+                    )),
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(
+                            egui::Frame::new()
+                                .fill(palette.bg_app)
+                                .inner_margin(egui::Margin::same(14)),
+                        )
+                        .show(ctx, |ui| {
+                            let (_, m) = render_downloader_tab_inner(ui, st, &palette);
+                            m_out = Some(m);
+                        });
+                });
+            }
+            m_out.unwrap()
+        };
+
+        let m_pop = run_ctx(&mut state);
         assert!(
-            m.card2_rect.right() < m.card3_rect.left(),
-            "expected Card 3 to the right of Card 2: card2={:?}, card3={:?}",
-            m.card2_rect,
-            m.card3_rect
+            (m_pop.card2_rect.height() - m_pop.card3_rect.height()).abs() < 1.0,
+            "populated Card 2 & Card 3 heights should match: c2={}, c3={}",
+            m_pop.card2_rect.height(),
+            m_pop.card3_rect.height()
         );
         assert!(
-            (m.card2_rect.top() - m.card3_rect.top()).abs() < 1.0,
-            "expected Card 2 and Card 3 top edges aligned: card2={}, card3={}",
-            m.card2_rect.top(),
-            m.card3_rect.top()
+            m_pop.card4_rect.right() <= 1140.0,
+            "populated Card 4 overflowed width: {:?}",
+            m_pop.card4_rect
+        );
+
+        state.media_info = None;
+        state.last_completed_file = None;
+        let m_cleared = run_ctx(&mut state);
+        assert!(
+            m_cleared.card2_rect.height() < m_pop.card2_rect.height() - 40.0,
+            "Card 2 height should shrink when media_info is cleared: pop={}, cleared={}",
+            m_pop.card2_rect.height(),
+            m_cleared.card2_rect.height()
         );
         assert!(
-            (m.card1_rect.right() - m.card3_rect.right()).abs() < 2.0,
-            "card1={:?}, card2={:?}, card3={:?}, card4={:?}",
-            m.card1_rect,
-            m.card2_rect,
-            m.card3_rect,
-            m.card4_rect
-        );
-        assert!(
-            m.card3_rect.right() <= 1140.0,
-            "card3 overflowed viewport width: {}",
-            m.card3_rect.right()
-        );
-        assert!(
-            m.card4_rect.bottom() <= 640.0,
-            "expected Card 4 to fit inside 640px central height, got bottom={}",
-            m.card4_rect.bottom()
+            (m_cleared.card2_rect.height() - m_cleared.card3_rect.height()).abs() < 1.0,
+            "cleared Card 2 & Card 3 heights should match: c2={}, c3={}",
+            m_cleared.card2_rect.height(),
+            m_cleared.card3_rect.height()
         );
     }
 
