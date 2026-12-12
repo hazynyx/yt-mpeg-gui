@@ -2,6 +2,9 @@ use crate::icons::VectorIcon;
 use crate::theme::{card_frame, ThemePalette};
 use crate::ui::icon_button;
 use egui::{Color32, RichText, ScrollArea, Ui};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogFilter {
@@ -44,6 +47,7 @@ pub struct LogsState {
     pub search_query: String,
     pub auto_scroll: bool,
     pub status_notice: String,
+    pub log_file: Option<PathBuf>,
 }
 
 impl Default for LogsState {
@@ -54,17 +58,51 @@ impl Default for LogsState {
             search_query: String::new(),
             auto_scroll: true,
             status_notice: String::new(),
+            log_file: None,
         }
     }
 }
 
+const MAX_LOG_FILE_BYTES: u64 = 1_048_576;
+
 impl LogsState {
+    pub fn with_log_file(path: PathBuf) -> Self {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(meta) = fs::metadata(&path) {
+            if meta.len() > MAX_LOG_FILE_BYTES {
+                let backup = path.with_extension("log.1");
+                let _ = fs::remove_file(&backup);
+                let _ = fs::rename(&path, &backup);
+            }
+        }
+        Self {
+            log_file: Some(path),
+            ..Self::default()
+        }
+    }
+
     pub fn push(&mut self, level: &str, message: impl Into<String>) {
-        let ts = chrono::Local::now().format("%H:%M:%S").to_string();
+        let now = chrono::Local::now();
+        let ts = now.format("%H:%M:%S").to_string();
+        let level_upper = level.to_ascii_uppercase();
+        let msg = message.into();
+        if let Some(ref path) = self.log_file {
+            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(
+                    file,
+                    "[{}] [{}] {}",
+                    now.format("%Y-%m-%d %H:%M:%S"),
+                    level_upper,
+                    msg
+                );
+            }
+        }
         self.entries.push(LogEntry {
             timestamp: ts,
-            level: level.to_ascii_uppercase(),
-            message: message.into(),
+            level: level_upper,
+            message: msg,
         });
         if self.entries.len() > 3000 {
             let overflow = self.entries.len() - 3000;
@@ -240,4 +278,30 @@ pub fn render_logs_tab(ui: &mut Ui, state: &mut LogsState, p: &ThemePalette) {
                     }
                 });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logs_state_persists_to_disk_and_rotates_oversized_file() {
+        let base = std::env::temp_dir().join(format!("yt_mpeg_logs_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let log_path = base.join("yt-mpeg-gui.log");
+
+        // Pre-seed oversized log file to trigger rotation
+        let oversized = vec![b'x'; (MAX_LOG_FILE_BYTES as usize) + 64];
+        fs::write(&log_path, &oversized).unwrap();
+
+        let mut logs = LogsState::with_log_file(log_path.clone());
+        assert!(log_path.with_extension("log.1").is_file());
+
+        logs.push("INFO", "Engine initialized");
+        let content = fs::read_to_string(&log_path).unwrap();
+        assert!(content.contains("[INFO] Engine initialized"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

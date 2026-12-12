@@ -140,7 +140,7 @@ impl YtMpegApp {
         let (updater_tx, updater_rx) = mpsc::channel();
         let (aux_tx, aux_rx) = mpsc::channel();
 
-        let mut logs = LogsState::default();
+        let mut logs = LogsState::with_log_file(storage.config_dir.join("yt-mpeg-gui.log"));
         logs.push(
             "INFO",
             format!("Starting YT-DLP & FFmpeg GUI Studio v{APP_VERSION}..."),
