@@ -101,6 +101,11 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -113,11 +118,47 @@ jobs:
           rm -f artifacts/*.sha256
           ls -la artifacts
 
+      - name: Build release notes
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          NOTES_FILE="release_notes.md"
+          awk -v ver="$VER" '
+            $0 ~ "^## \\[" ver "\\]" { found=1; print; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > "$NOTES_FILE" || true
+
+          if [ ! -s "$NOTES_FILE" ]; then
+            PREV_TAG=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+            {
+              echo "## What's Changed in ${TAG}"
+              echo ""
+              if [ -n "$PREV_TAG" ]; then
+                git log --no-merges --pretty=format:"- %s (%h)" "${PREV_TAG}..${TAG}"
+              else
+                git log --no-merges -n 20 --pretty=format:"- %s (%h)" "${TAG}"
+              fi
+              echo ""
+            } > "$NOTES_FILE"
+          fi
+
+          cat <<'EOF' >> "$NOTES_FILE"
+
+          ---
+
+          ### Download & Run
+          - **Windows (`x86_64`)**: Download `yt-mpeg-gui-windows-x86_64.zip`, extract, and run `yt-mpeg-gui.exe`.
+          - **Linux (`x86_64`)**: Download `yt-mpeg-gui-linux-x86_64.tar.gz`, extract, and run `./yt-mpeg-gui`.
+          - Verify integrity against `checksums.txt`. Use **Updates / About** inside the app to install or update `yt-dlp` and `FFmpeg` individually into `~/.yt-mpeg-gui/bin/`.
+          EOF
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          generate_release_notes: true
+          body_path: release_notes.md
+          generate_release_notes: false
           files: |
             artifacts/yt-mpeg-gui-windows-x86_64.zip
             artifacts/yt-mpeg-gui-linux-x86_64.tar.gz
