@@ -112,9 +112,9 @@ fn find_in_path_var(binary_name: &str, path_var: &std::ffi::OsStr) -> Option<Pat
     None
 }
 
-pub fn find_js_runtimes_in(
+pub fn find_js_runtimes_in_dirs(
     user_bin: &Path,
-    path_var: Option<&std::ffi::OsStr>,
+    search_dirs: &[PathBuf],
 ) -> Vec<(String, PathBuf)> {
     let candidates: &[(&str, &str)] = if cfg!(target_os = "windows") {
         &[
@@ -139,13 +139,28 @@ pub fn find_js_runtimes_in(
             found.push((runtime.to_string(), managed));
             continue;
         }
-        if let Some(pv) = path_var {
-            if let Some(p) = find_in_path_var(exe_name, pv) {
-                found.push((runtime.to_string(), p));
+        for dir in search_dirs {
+            let candidate = dir.join(exe_name);
+            if is_executable_file(&candidate) {
+                found.push((runtime.to_string(), candidate));
+                break;
             }
         }
     }
     found
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn find_js_runtimes_in(
+    user_bin: &Path,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Vec<(String, PathBuf)> {
+    let dirs: Vec<PathBuf> = path_var
+        .map(env::split_paths)
+        .into_iter()
+        .flatten()
+        .collect();
+    find_js_runtimes_in_dirs(user_bin, &dirs)
 }
 
 pub fn find_js_runtimes_with_dirs(
@@ -177,8 +192,7 @@ pub fn find_js_runtimes_with_dirs(
         push_unique(d.clone());
     }
 
-    let joined = env::join_paths(search_dirs).ok();
-    find_js_runtimes_in(user_bin, joined.as_deref())
+    find_js_runtimes_in_dirs(user_bin, &search_dirs)
 }
 
 pub fn find_js_runtimes() -> Vec<(String, PathBuf)> {
@@ -186,13 +200,17 @@ pub fn find_js_runtimes() -> Vec<(String, PathBuf)> {
     let home = home_dir();
     extra_dirs.push(home.join(".deno").join("bin"));
     extra_dirs.push(home.join(".bun").join("bin"));
+    extra_dirs.push(home.join(".cargo").join("bin"));
     #[cfg(target_os = "windows")]
     {
+        extra_dirs.push(home.join("scoop").join("shims"));
         if let Some(pf) = env::var_os("ProgramFiles") {
             extra_dirs.push(PathBuf::from(pf).join("nodejs"));
         }
         if let Some(local) = env::var_os("LOCALAPPDATA") {
-            extra_dirs.push(PathBuf::from(local).join("Programs").join("nodejs"));
+            let local_pb = PathBuf::from(local);
+            extra_dirs.push(local_pb.join("Programs").join("nodejs"));
+            extra_dirs.push(local_pb.join("Microsoft").join("WinGet").join("Links"));
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -535,6 +553,52 @@ mod tests {
                 ("deno".to_string(), exe_deno),
                 ("node".to_string(), cwd_node),
                 ("bun".to_string(), extra_bun),
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn find_js_runtimes_handles_path_separator_inside_directory_name() {
+        let sep_char = if cfg!(target_os = "windows") {
+            ";"
+        } else {
+            ":"
+        };
+        let base = std::env::temp_dir().join(format!("yt_mpeg_jsrt_sep_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let bin_dir = base.join("bin");
+        let exe_dir = base.join(format!("portable{sep_char}tools"));
+        let extra_dir = base.join("extra");
+        for d in [&bin_dir, &exe_dir, &extra_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+
+        let deno_name = if cfg!(target_os = "windows") {
+            "deno.exe"
+        } else {
+            "deno"
+        };
+        let node_name = if cfg!(target_os = "windows") {
+            "node.exe"
+        } else {
+            "node"
+        };
+        let exe_deno = exe_dir.join(deno_name);
+        let extra_node = extra_dir.join(node_name);
+        for p in [&exe_deno, &extra_node] {
+            std::fs::write(p, b"dummy").unwrap();
+            let _ = ensure_executable(p);
+        }
+
+        let detected =
+            find_js_runtimes_with_dirs(&bin_dir, Some(&exe_dir), None, None, &[extra_dir]);
+        assert_eq!(
+            detected,
+            vec![
+                ("deno".to_string(), exe_deno),
+                ("node".to_string(), extra_node),
             ]
         );
 
