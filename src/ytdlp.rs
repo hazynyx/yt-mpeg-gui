@@ -7,7 +7,7 @@ use crate::process_ctrl::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -509,6 +509,86 @@ pub fn classify_ytdlp_failure_hint(err_text: &str) -> Option<&'static str> {
     None
 }
 
+fn decode_process_bytes(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::{
+            MultiByteToWideChar, CP_ACP, MB_ERR_INVALID_CHARS,
+        };
+        if !bytes.is_empty() && bytes.len() <= i32::MAX as usize {
+            let len = bytes.len() as i32;
+            let mut flags = MB_ERR_INVALID_CHARS;
+            let mut wide_len = unsafe {
+                MultiByteToWideChar(CP_ACP, flags, bytes.as_ptr(), len, std::ptr::null_mut(), 0)
+            };
+            if wide_len <= 0 {
+                flags = 0;
+                wide_len = unsafe {
+                    MultiByteToWideChar(CP_ACP, flags, bytes.as_ptr(), len, std::ptr::null_mut(), 0)
+                };
+            }
+            if wide_len > 0 {
+                let mut wide = vec![0u16; wide_len as usize];
+                let written = unsafe {
+                    MultiByteToWideChar(
+                        CP_ACP,
+                        flags,
+                        bytes.as_ptr(),
+                        len,
+                        wide.as_mut_ptr(),
+                        wide_len,
+                    )
+                };
+                if written > 0 {
+                    return String::from_utf16_lossy(&wide[..written as usize]);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn read_byte_lines<R: Read>(reader: R, mut on_line: impl FnMut(String) -> bool) {
+    let mut buf_reader = BufReader::new(reader);
+    let mut buf = Vec::with_capacity(512);
+    loop {
+        buf.clear();
+        match buf_reader.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                    buf.pop();
+                }
+                if !on_line(decode_process_bytes(&buf)) {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn check_cookie_config_warning(cfg: &AppConfig) -> Option<String> {
+    if cfg.browser_cookies.trim() == "custom_file" {
+        let file = cfg.custom_cookies_file.trim();
+        if file.is_empty() {
+            return Some(
+                "Cookie mode is set to 'custom_file', but no cookies.txt path is configured."
+                    .to_string(),
+            );
+        }
+        if !PathBuf::from(file).is_file() {
+            return Some(format!(
+                "Cookie mode is set to 'custom_file', but file was not found: {file}"
+            ));
+        }
+    }
+    None
+}
+
 fn append_cookie_args(args: &mut Vec<String>, cfg: &AppConfig) {
     let browser = cfg.browser_cookies.trim();
     if browser.is_empty() || browser == "none" {
@@ -828,6 +908,12 @@ pub fn spawn_analyze_worker(url: String, cfg: AppConfig, tx: Sender<EngineEvent>
         };
 
         let ffmpeg_path = find_ffmpeg_binary(Some(&cfg.custom_ffmpeg_path));
+        if let Some(warn) = check_cookie_config_warning(&cfg) {
+            let _ = tx.send(EngineEvent::Log {
+                level: "WARNING".to_string(),
+                message: warn,
+            });
+        }
         let args = build_analyze_args(&url, &cfg, ffmpeg_path.as_ref());
         let _ = tx.send(EngineEvent::Log {
             level: "INFO".to_string(),
@@ -842,9 +928,14 @@ pub fn spawn_analyze_worker(url: String, cfg: AppConfig, tx: Sender<EngineEvent>
 
         match cmd.output() {
             Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stderr = decode_process_bytes(&out.stderr).trim().to_string();
+                let stderr_vec: Vec<String> = stderr
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
                 if !stderr.is_empty() {
-                    for line in stderr.lines() {
+                    for line in &stderr_vec {
                         let _ = tx.send(EngineEvent::Log {
                             level: if out.status.success() {
                                 "WARNING"
@@ -852,17 +943,19 @@ pub fn spawn_analyze_worker(url: String, cfg: AppConfig, tx: Sender<EngineEvent>
                                 "ERROR"
                             }
                             .to_string(),
-                            message: line.to_string(),
+                            message: line.clone(),
                         });
                     }
                 }
                 if !out.status.success() {
-                    let msg = if stderr.is_empty() {
-                        format!("yt-dlp exited with status {}", out.status)
-                    } else {
-                        stderr
-                    };
-                    if let Some(hint) = classify_ytdlp_failure_hint(&msg) {
+                    let msg = extract_ytdlp_error_summary(&stderr_vec).unwrap_or_else(|| {
+                        if stderr.is_empty() {
+                            format!("yt-dlp exited with status {}", out.status)
+                        } else {
+                            stderr.clone()
+                        }
+                    });
+                    if let Some(hint) = classify_ytdlp_failure_hint(&stderr) {
                         let _ = tx.send(EngineEvent::Log {
                             level: "WARNING".to_string(),
                             message: hint.to_string(),
@@ -871,7 +964,7 @@ pub fn spawn_analyze_worker(url: String, cfg: AppConfig, tx: Sender<EngineEvent>
                     let _ = tx.send(EngineEvent::AnalyzeFailed(msg));
                     return;
                 }
-                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stdout = decode_process_bytes(&out.stdout);
                 match parse_media_info_json(&url, &stdout) {
                     Ok(info) => {
                         let _ = tx.send(EngineEvent::Log {
@@ -929,6 +1022,32 @@ pub fn spawn_download_worker(
                 level: "WARNING".to_string(),
                 message: "FFmpeg binary not detected. Stream merging and conversion may fail."
                     .to_string(),
+            });
+        }
+
+        let js_runtimes = find_js_runtimes();
+        if js_runtimes.is_empty() {
+            let _ = tx.send(EngineEvent::Log {
+                level: "WARNING".to_string(),
+                message: "No JavaScript runtime (Deno/Node.js/Bun/QuickJS) detected; YouTube extraction may fail."
+                    .to_string(),
+            });
+        } else {
+            let summary = js_runtimes
+                .iter()
+                .map(|(rt, p)| format!("{rt} ({})", p.display()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = tx.send(EngineEvent::Log {
+                level: "INFO".to_string(),
+                message: format!("Using JS runtime(s): {summary}"),
+            });
+        }
+
+        if let Some(warn) = check_cookie_config_warning(&cfg) {
+            let _ = tx.send(EngineEvent::Log {
+                level: "WARNING".to_string(),
+                message: warn,
             });
         }
 
@@ -1018,11 +1137,10 @@ pub fn spawn_download_worker(
                 let tx_err = tx.clone();
                 let buf_clone = stderr_lines.clone();
                 std::thread::spawn(move || {
-                    let reader = BufReader::new(err_pipe);
-                    for line in reader.lines().map_while(Result::ok) {
+                    read_byte_lines(err_pipe, |line| {
                         let trimmed = line.trim().to_string();
                         if trimmed.is_empty() {
-                            continue;
+                            return true;
                         }
                         let level = if trimmed.contains("ERROR:") {
                             "ERROR"
@@ -1037,11 +1155,12 @@ pub fn spawn_download_worker(
                         });
                         if let Ok(mut guard) = buf_clone.lock() {
                             guard.push(trimmed);
-                            if guard.len() > 30 {
+                            if guard.len() > 200 {
                                 guard.remove(0);
                             }
                         }
-                    }
+                        true
+                    });
                 })
             });
 
@@ -1054,11 +1173,9 @@ pub fn spawn_download_worker(
             let mut last_download_filename = String::new();
 
             if let Some(stdout_pipe) = child.stdout.take() {
-                let reader = BufReader::new(stdout_pipe);
-                for line in reader.lines().map_while(Result::ok) {
+                read_byte_lines(stdout_pipe, |line| {
                     if control.is_cancelled() {
-                        terminate_process_tree(&mut child);
-                        break;
+                        return false;
                     }
                     match parse_ytdlp_output_line(task.task_id, &line) {
                         ParsedOutputLine::Progress(mut p) => {
@@ -1123,6 +1240,10 @@ pub fn spawn_download_worker(
                             }
                         }
                     }
+                    true
+                });
+                if control.is_cancelled() {
+                    terminate_process_tree(&mut child);
                 }
             }
 
@@ -1515,6 +1636,57 @@ mod tests {
     }
 
     #[test]
+    fn read_byte_lines_continues_past_non_utf8_bytes_and_preserves_final_file() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            b"YTMPEG_PROG|downloading|1024|2048|NA|512.0|2|Video \x81\x62 Part.mp4\r\n",
+        );
+        raw.extend_from_slice(b"YTMPEG_FILE|C:\\Downloads\\Video \x81\x62 Part.mp4\n");
+
+        let mut lines = Vec::new();
+        read_byte_lines(std::io::Cursor::new(raw), |line| {
+            lines.push(line);
+            true
+        });
+
+        assert_eq!(lines.len(), 2);
+        match parse_ytdlp_output_line(9, &lines[0]) {
+            ParsedOutputLine::Progress(p) => {
+                assert_eq!(p.downloaded_bytes, 1024);
+                assert!(p.filename.starts_with("Video "));
+            }
+            _ => panic!("Expected Progress line"),
+        }
+        match parse_ytdlp_output_line(9, &lines[1]) {
+            ParsedOutputLine::FinalFile(path) => {
+                assert!(path.starts_with(r"C:\Downloads\Video "));
+                assert!(path.ends_with(" Part.mp4"));
+            }
+            _ => panic!("Expected FinalFile line"),
+        }
+    }
+
+    #[test]
+    fn check_cookie_config_warning_reports_missing_custom_file() {
+        let mut cfg = AppConfig {
+            browser_cookies: "custom_file".to_string(),
+            custom_cookies_file: String::new(),
+            ..Default::default()
+        };
+        assert!(check_cookie_config_warning(&cfg)
+            .unwrap()
+            .contains("no cookies.txt path"));
+
+        cfg.custom_cookies_file = "/nonexistent/path/cookies.txt".to_string();
+        assert!(check_cookie_config_warning(&cfg)
+            .unwrap()
+            .contains("not found"));
+
+        cfg.browser_cookies = "none".to_string();
+        assert!(check_cookie_config_warning(&cfg).is_none());
+    }
+
+    #[test]
     #[ignore = "requires network access and yt-dlp/ffmpeg binaries"]
     fn live_spawn_download_worker_downloads_video() {
         let tmp = std::env::temp_dir().join(format!("yt_mpeg_live_dl_{}", std::process::id()));
@@ -1571,6 +1743,63 @@ mod tests {
         assert_eq!(entry.id, "jNQXAC9IVRw");
         assert_eq!(entry.title, "Me at the zoo");
         assert!(entry.file_size > 0, "Expected non-empty downloaded file");
+        assert!(
+            PathBuf::from(&entry.file_path).is_file(),
+            "Downloaded file missing at {}",
+            entry.file_path
+        );
+        assert!(saw_progress, "Expected progress updates during download");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    #[ignore = "requires network access and yt-dlp/ffmpeg binaries"]
+    fn live_spawn_download_worker_handles_non_ascii_cp932_title() {
+        let tmp = std::env::temp_dir().join(format!("yt_mpeg_live_cp932_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let mut cfg = crate::config::StorageManager::default_location()
+            .map(|s| s.load_config())
+            .unwrap_or_default();
+        cfg.download_dir = tmp.to_string_lossy().into_owned();
+
+        let mut task = sample_task(DownloadMode::Video);
+        task.task_id = allocate_task_id();
+        task.url = "https://youtu.be/8p73KvHdcuE".to_string();
+        task.video_quality = "360p".to_string();
+        task.video_format = "mp4".to_string();
+        task.download_dir = cfg.download_dir.clone();
+        task.filename_template = cfg.filename_template.clone();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctrl = WorkerControl::new();
+        spawn_download_worker(vec![task], cfg, false, ctrl, tx);
+
+        let mut finished_entry = None;
+        let mut failures = Vec::new();
+        let mut saw_progress = false;
+        while let Ok(ev) = rx.recv_timeout(std::time::Duration::from_secs(120)) {
+            match ev {
+                EngineEvent::Progress(_) => saw_progress = true,
+                EngineEvent::TaskFinished { entry, .. } => finished_entry = Some(entry),
+                EngineEvent::TaskFailed { error, .. } => failures.push(error),
+                EngineEvent::BatchFinished { cancelled } => {
+                    assert!(!cancelled);
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(failures.is_empty(), "Download failed: {:?}", failures);
+        let entry = finished_entry.expect("Expected TaskFinished event");
+        assert!(
+            entry.file_size > 0,
+            "Expected non-empty downloaded file: {:?}",
+            entry
+        );
         assert!(
             PathBuf::from(&entry.file_path).is_file(),
             "Downloaded file missing at {}",
