@@ -1,7 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=assets/app.ico");
-    #[cfg(target_os = "windows")]
-    {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         if std::path::Path::new("assets/app.ico").exists() {
             res.set_icon("assets/app.ico");
