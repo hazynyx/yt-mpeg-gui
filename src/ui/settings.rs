@@ -292,6 +292,11 @@ pub fn render_settings_tab(
                                 {
                                     state.draft.custom_cookies_file =
                                         f.to_string_lossy().into_owned();
+                                    if state.draft.browser_cookies == "none"
+                                        || state.draft.browser_cookies.trim().is_empty()
+                                    {
+                                        state.draft.browser_cookies = "custom_file".to_string();
+                                    }
                                 }
                             }
                         });

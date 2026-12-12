@@ -99,13 +99,58 @@ pub fn ensure_executable(_path: &Path) -> Result<(), String> {
 
 pub fn find_in_path(binary_name: &str) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
+    find_in_path_var(binary_name, &path_var)
+}
+
+fn find_in_path_var(binary_name: &str, path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    for dir in env::split_paths(path_var) {
         let candidate = dir.join(binary_name);
         if is_executable_file(&candidate) {
             return Some(candidate);
         }
     }
     None
+}
+
+pub fn find_js_runtimes_in(
+    user_bin: &Path,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Vec<(String, PathBuf)> {
+    let candidates: &[(&str, &str)] = if cfg!(target_os = "windows") {
+        &[
+            ("deno", "deno.exe"),
+            ("node", "node.exe"),
+            ("bun", "bun.exe"),
+            ("quickjs", "qjs.exe"),
+        ]
+    } else {
+        &[
+            ("deno", "deno"),
+            ("node", "node"),
+            ("bun", "bun"),
+            ("quickjs", "qjs"),
+        ]
+    };
+
+    let mut found = Vec::new();
+    for &(runtime, exe_name) in candidates {
+        let managed = user_bin.join(exe_name);
+        if is_executable_file(&managed) {
+            found.push((runtime.to_string(), managed));
+            continue;
+        }
+        if let Some(pv) = path_var {
+            if let Some(p) = find_in_path_var(exe_name, pv) {
+                found.push((runtime.to_string(), p));
+            }
+        }
+    }
+    found
+}
+
+pub fn find_js_runtimes() -> Vec<(String, PathBuf)> {
+    let path_var = env::var_os("PATH");
+    find_js_runtimes_in(&user_bin_dir(), path_var.as_deref())
 }
 
 fn find_binary_with_custom(
@@ -336,6 +381,41 @@ mod tests {
 
         let found_probe = find_ffprobe_binary_in(Some(custom_ff.to_str().unwrap()), &bin_dir);
         assert_eq!(found_probe, Some(custom_fp));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn find_js_runtimes_detects_node_and_deno_from_bin_and_path() {
+        let base = std::env::temp_dir().join(format!("yt_mpeg_jsrt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let bin_dir = base.join("bin");
+        let path_dir = base.join("path");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&path_dir).unwrap();
+
+        let deno_name = if cfg!(target_os = "windows") {
+            "deno.exe"
+        } else {
+            "deno"
+        };
+        let node_name = if cfg!(target_os = "windows") {
+            "node.exe"
+        } else {
+            "node"
+        };
+        let deno_path = bin_dir.join(deno_name);
+        let node_path = path_dir.join(node_name);
+        std::fs::write(&deno_path, b"dummy").unwrap();
+        std::fs::write(&node_path, b"dummy").unwrap();
+        let _ = ensure_executable(&deno_path);
+        let _ = ensure_executable(&node_path);
+
+        let path_os = std::env::join_paths([&path_dir]).unwrap();
+        let detected = find_js_runtimes_in(&bin_dir, Some(path_os.as_os_str()));
+        assert_eq!(detected.len(), 2);
+        assert_eq!(detected[0], ("deno".to_string(), deno_path));
+        assert_eq!(detected[1], ("node".to_string(), node_path));
 
         let _ = std::fs::remove_dir_all(&base);
     }

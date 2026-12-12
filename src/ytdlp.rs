@@ -1,5 +1,5 @@
 use crate::config::{now_unix_secs, AppConfig, HistoryEntry};
-use crate::paths::{find_ffmpeg_binary, find_ytdlp_binary};
+use crate::paths::{find_ffmpeg_binary, find_js_runtimes, find_ytdlp_binary};
 use crate::process_ctrl::{
     configure_child_process, resume_process_tree, suspend_process_tree, terminate_pid_tree,
     terminate_process_tree,
@@ -230,6 +230,7 @@ pub fn build_analyze_args(
         args.push(proxy.to_string());
     }
 
+    append_js_runtime_args(&mut args, &cfg.custom_args);
     append_cookie_args(&mut args, cfg);
 
     args.push("--".to_string());
@@ -414,6 +415,7 @@ pub fn build_download_args(
         args.push(proxy.to_string());
     }
 
+    append_js_runtime_args(&mut args, &cfg.custom_args);
     append_cookie_args(&mut args, cfg);
 
     // Structured progress & output resolution hooks
@@ -442,6 +444,69 @@ pub fn build_download_args(
     args.push("--".to_string());
     args.push(task.url.trim().to_string());
     args
+}
+
+fn append_js_runtime_args_from(
+    args: &mut Vec<String>,
+    custom_args: &str,
+    runtimes: &[(String, PathBuf)],
+) {
+    let custom = custom_args.trim();
+    if !custom.is_empty() {
+        let tokens = shlex::split(custom)
+            .unwrap_or_else(|| custom.split_whitespace().map(str::to_string).collect());
+        if tokens.iter().any(|t| {
+            t == "--js-runtimes" || t.starts_with("--js-runtimes=") || t == "--no-js-runtimes"
+        }) {
+            return;
+        }
+    }
+    for (runtime, path) in runtimes {
+        args.push("--js-runtimes".to_string());
+        args.push(format!("{runtime}:{}", path.display()));
+    }
+}
+
+fn append_js_runtime_args(args: &mut Vec<String>, custom_args: &str) {
+    let runtimes = find_js_runtimes();
+    append_js_runtime_args_from(args, custom_args, &runtimes);
+}
+
+pub fn extract_ytdlp_error_summary(lines: &[String]) -> Option<String> {
+    lines
+        .iter()
+        .rev()
+        .find(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("ERROR:") || trimmed.contains(" ERROR:")
+        })
+        .cloned()
+        .or_else(|| lines.last().cloned())
+}
+
+pub fn classify_ytdlp_failure_hint(err_text: &str) -> Option<&'static str> {
+    let lower = err_text.to_ascii_lowercase();
+    if lower.contains("could not copy chrome cookie database")
+        || lower.contains("failed to decrypt with dpapi")
+    {
+        return Some(
+            "Browser cookie extraction failed because Windows locks/encrypts open Chromium cookies. Export a Netscape cookies.txt file and select 'custom_file' in Settings -> Network, Authentication & Performance.",
+        );
+    }
+    if lower.contains("sign in to confirm")
+        || lower.contains("not a bot")
+        || lower.contains("login_required")
+    {
+        return Some(
+            "YouTube requested authentication (bot check) for this network/IP. Export cookies.txt from a logged-in browser session and configure 'custom_file' in Settings -> Network, Authentication & Performance.",
+        );
+    }
+    if lower.contains("no supported javascript runtime") {
+        return Some(
+            "No supported JavaScript runtime (Deno or Node.js) was found by yt-dlp. Install Node.js or Deno, or place deno.exe/node.exe on PATH.",
+        );
+    }
+    None
 }
 
 fn append_cookie_args(args: &mut Vec<String>, cfg: &AppConfig) {
@@ -797,6 +862,12 @@ pub fn spawn_analyze_worker(url: String, cfg: AppConfig, tx: Sender<EngineEvent>
                     } else {
                         stderr
                     };
+                    if let Some(hint) = classify_ytdlp_failure_hint(&msg) {
+                        let _ = tx.send(EngineEvent::Log {
+                            level: "WARNING".to_string(),
+                            message: hint.to_string(),
+                        });
+                    }
                     let _ = tx.send(EngineEvent::AnalyzeFailed(msg));
                     return;
                 }
@@ -1125,11 +1196,22 @@ pub fn spawn_download_worker(
                 let err_summary = stderr_lines
                     .lock()
                     .ok()
-                    .and_then(|v| v.last().cloned())
+                    .and_then(|v| extract_ytdlp_error_summary(&v))
                     .unwrap_or_else(|| match status {
                         Ok(s) => format!("yt-dlp exited with code {s}"),
                         Err(e) => format!("Wait error: {e}"),
                     });
+                let full_stderr = stderr_lines
+                    .lock()
+                    .ok()
+                    .map(|v| v.join("\n"))
+                    .unwrap_or_default();
+                if let Some(hint) = classify_ytdlp_failure_hint(&full_stderr) {
+                    let _ = tx.send(EngineEvent::Log {
+                        level: "WARNING".to_string(),
+                        message: hint.to_string(),
+                    });
+                }
                 let _ = tx.send(EngineEvent::Log {
                     level: "ERROR".to_string(),
                     message: format!("Download failed for {}: {}", task.url, err_summary),
@@ -1361,5 +1443,141 @@ mod tests {
         assert_eq!(info.formats[0].resolution, "1080p60");
         assert_eq!(info.formats[1].resolution, "1080p");
         assert_eq!(info.formats[2].resolution, "360p");
+    }
+
+    #[test]
+    fn js_runtime_args_emits_detected_runtimes_unless_overridden() {
+        let mut args = Vec::new();
+        let runtimes = vec![
+            (
+                "node".to_string(),
+                PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
+            ),
+            ("deno".to_string(), PathBuf::from("/usr/local/bin/deno")),
+        ];
+        append_js_runtime_args_from(&mut args, "", &runtimes);
+        assert_eq!(
+            args,
+            vec![
+                "--js-runtimes",
+                r"node:C:\Program Files\nodejs\node.exe",
+                "--js-runtimes",
+                "deno:/usr/local/bin/deno",
+            ]
+        );
+
+        let mut skipped_args = Vec::new();
+        append_js_runtime_args_from(&mut skipped_args, "--js-runtimes deno", &runtimes);
+        assert!(skipped_args.is_empty());
+
+        let mut disabled_args = Vec::new();
+        append_js_runtime_args_from(&mut disabled_args, "--no-js-runtimes", &runtimes);
+        assert!(disabled_args.is_empty());
+    }
+
+    #[test]
+    fn extract_ytdlp_error_summary_prefers_error_line_over_traceback() {
+        let lines = vec![
+            "WARNING: [youtube] No title found".to_string(),
+            "ERROR: [youtube] abc: Sign in to confirm you're not a bot.".to_string(),
+            r#"  File "yt_dlp\extractor\common.py", line 760, in extract"#.to_string(),
+        ];
+        assert_eq!(
+            extract_ytdlp_error_summary(&lines).as_deref(),
+            Some("ERROR: [youtube] abc: Sign in to confirm you're not a bot.")
+        );
+    }
+
+    #[test]
+    fn classify_ytdlp_failure_hint_detects_bot_and_cookie_errors() {
+        assert!(classify_ytdlp_failure_hint(
+            "ERROR: [youtube] abc: Sign in to confirm you're not a bot."
+        )
+        .unwrap()
+        .contains("cookies.txt"));
+        assert!(
+            classify_ytdlp_failure_hint("ERROR: Could not copy Chrome cookie database.")
+                .unwrap()
+                .contains("custom_file")
+        );
+        assert!(
+            classify_ytdlp_failure_hint("ERROR: Failed to decrypt with DPAPI.")
+                .unwrap()
+                .contains("custom_file")
+        );
+        assert!(classify_ytdlp_failure_hint("HTTP Error 404: Not Found").is_none());
+        assert!(classify_ytdlp_failure_hint(
+            "WARNING: [youtube] No supported JavaScript runtime could be found"
+        )
+        .unwrap()
+        .contains("Deno or Node.js"));
+        assert_eq!(extract_ytdlp_error_summary(&[]), None);
+    }
+
+    #[test]
+    #[ignore = "requires network access and yt-dlp/ffmpeg binaries"]
+    fn live_spawn_download_worker_downloads_video() {
+        let tmp = std::env::temp_dir().join(format!("yt_mpeg_live_dl_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let mut cfg = crate::config::StorageManager::default_location()
+            .map(|s| s.load_config())
+            .unwrap_or_default();
+        cfg.download_dir = tmp.to_string_lossy().into_owned();
+
+        let task = DownloadTask {
+            task_id: allocate_task_id(),
+            url: "https://www.youtube.com/watch?v=jNQXAC9IVRw".to_string(),
+            title: "Me at the zoo".to_string(),
+            channel: "jawed".to_string(),
+            thumbnail_url: String::new(),
+            mode: DownloadMode::Video,
+            video_quality: cfg.video_quality.clone(),
+            video_format: cfg.video_format.clone(),
+            audio_format: cfg.audio_format.clone(),
+            audio_bitrate: cfg.audio_bitrate.clone(),
+            embed_thumbnail: cfg.embed_thumbnail,
+            embed_metadata: cfg.embed_metadata,
+            embed_chapters: cfg.embed_chapters,
+            embed_subtitles: cfg.embed_subtitles,
+            download_playlist: false,
+            download_dir: cfg.download_dir.clone(),
+            filename_template: cfg.filename_template.clone(),
+        };
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctrl = WorkerControl::new();
+        spawn_download_worker(vec![task], cfg, false, ctrl, tx);
+
+        let mut finished_entry = None;
+        let mut failures = Vec::new();
+        let mut saw_progress = false;
+        while let Ok(ev) = rx.recv_timeout(std::time::Duration::from_secs(120)) {
+            match ev {
+                EngineEvent::Progress(_) => saw_progress = true,
+                EngineEvent::TaskFinished { entry, .. } => finished_entry = Some(entry),
+                EngineEvent::TaskFailed { error, .. } => failures.push(error),
+                EngineEvent::BatchFinished { cancelled } => {
+                    assert!(!cancelled);
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(failures.is_empty(), "Download failed: {:?}", failures);
+        let entry = finished_entry.expect("Expected TaskFinished event");
+        assert_eq!(entry.id, "jNQXAC9IVRw");
+        assert_eq!(entry.title, "Me at the zoo");
+        assert!(entry.file_size > 0, "Expected non-empty downloaded file");
+        assert!(
+            PathBuf::from(&entry.file_path).is_file(),
+            "Downloaded file missing at {}",
+            entry.file_path
+        );
+        assert!(saw_progress, "Expected progress updates during download");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
