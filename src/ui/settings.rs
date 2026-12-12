@@ -280,11 +280,18 @@ pub fn render_settings_tab(
 
                         ui.label("Custom Cookies File:");
                         ui.horizontal(|ui| {
-                            ui.add(
+                            let resp = ui.add(
                                 egui::TextEdit::singleline(&mut state.draft.custom_cookies_file)
                                     .hint_text("Path to cookies.txt")
                                     .desired_width(340.0),
                             );
+                            if resp.changed()
+                                && !state.draft.custom_cookies_file.trim().is_empty()
+                                && (state.draft.browser_cookies == "none"
+                                    || state.draft.browser_cookies.trim().is_empty())
+                            {
+                                state.draft.browser_cookies = "custom_file".to_string();
+                            }
                             if icon_button(ui, VectorIcon::Folder, "Browse...", p, None).clicked() {
                                 if let Some(f) = rfd::FileDialog::new()
                                     .add_filter("Cookies", &["txt"])

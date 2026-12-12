@@ -149,8 +149,35 @@ pub fn find_js_runtimes_in(
 }
 
 pub fn find_js_runtimes() -> Vec<(String, PathBuf)> {
-    let path_var = env::var_os("PATH");
-    find_js_runtimes_in(&user_bin_dir(), path_var.as_deref())
+    let mut extra_dirs = Vec::new();
+    let home = home_dir();
+    extra_dirs.push(home.join(".deno").join("bin"));
+    extra_dirs.push(home.join(".bun").join("bin"));
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(pf) = env::var_os("ProgramFiles") {
+            extra_dirs.push(PathBuf::from(pf).join("nodejs"));
+        }
+        if let Some(local) = env::var_os("LOCALAPPDATA") {
+            extra_dirs.push(PathBuf::from(local).join("Programs").join("nodejs"));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        extra_dirs.push(PathBuf::from("/usr/local/bin"));
+        extra_dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    }
+
+    let mut path_dirs: Vec<PathBuf> = env::var_os("PATH")
+        .map(|pv| env::split_paths(&pv).collect())
+        .unwrap_or_default();
+    for dir in extra_dirs {
+        if !path_dirs.iter().any(|p| p == &dir) {
+            path_dirs.push(dir);
+        }
+    }
+    let joined = env::join_paths(path_dirs).ok();
+    find_js_runtimes_in(&user_bin_dir(), joined.as_deref())
 }
 
 fn find_binary_with_custom(
