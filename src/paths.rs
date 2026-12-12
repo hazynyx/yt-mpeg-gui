@@ -148,6 +148,39 @@ pub fn find_js_runtimes_in(
     found
 }
 
+pub fn find_js_runtimes_with_dirs(
+    user_bin: &Path,
+    exe_dir: Option<&Path>,
+    cwd: Option<&Path>,
+    path_var: Option<&std::ffi::OsStr>,
+    extra_dirs: &[PathBuf],
+) -> Vec<(String, PathBuf)> {
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if !search_dirs.iter().any(|p| p == &dir) {
+            search_dirs.push(dir);
+        }
+    };
+
+    if let Some(d) = exe_dir {
+        push_unique(d.to_path_buf());
+    }
+    if let Some(d) = cwd {
+        push_unique(d.to_path_buf());
+    }
+    if let Some(pv) = path_var {
+        for d in env::split_paths(pv) {
+            push_unique(d);
+        }
+    }
+    for d in extra_dirs {
+        push_unique(d.clone());
+    }
+
+    let joined = env::join_paths(search_dirs).ok();
+    find_js_runtimes_in(user_bin, joined.as_deref())
+}
+
 pub fn find_js_runtimes() -> Vec<(String, PathBuf)> {
     let mut extra_dirs = Vec::new();
     let home = home_dir();
@@ -164,20 +197,23 @@ pub fn find_js_runtimes() -> Vec<(String, PathBuf)> {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        extra_dirs.push(home.join(".local").join("bin"));
         extra_dirs.push(PathBuf::from("/usr/local/bin"));
         extra_dirs.push(PathBuf::from("/opt/homebrew/bin"));
     }
 
-    let mut path_dirs: Vec<PathBuf> = env::var_os("PATH")
-        .map(|pv| env::split_paths(&pv).collect())
-        .unwrap_or_default();
-    for dir in extra_dirs {
-        if !path_dirs.iter().any(|p| p == &dir) {
-            path_dirs.push(dir);
-        }
-    }
-    let joined = env::join_paths(path_dirs).ok();
-    find_js_runtimes_in(&user_bin_dir(), joined.as_deref())
+    let exe_dir = env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let cwd = env::current_dir().ok();
+    let path_var = env::var_os("PATH");
+    find_js_runtimes_with_dirs(
+        &user_bin_dir(),
+        exe_dir.as_deref(),
+        cwd.as_deref(),
+        path_var.as_deref(),
+        &extra_dirs,
+    )
 }
 
 fn find_binary_with_custom(
@@ -443,6 +479,64 @@ mod tests {
         assert_eq!(detected.len(), 2);
         assert_eq!(detected[0], ("deno".to_string(), deno_path));
         assert_eq!(detected[1], ("node".to_string(), node_path));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn find_js_runtimes_prefers_exe_dir_and_cwd_over_path_and_fallback() {
+        let base = std::env::temp_dir().join(format!("yt_mpeg_jsrt_dirs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let bin_dir = base.join("bin");
+        let exe_dir = base.join("exe");
+        let cwd_dir = base.join("cwd");
+        let path_dir = base.join("path");
+        let extra_dir = base.join("extra");
+        for d in [&bin_dir, &exe_dir, &cwd_dir, &path_dir, &extra_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+
+        let deno_name = if cfg!(target_os = "windows") {
+            "deno.exe"
+        } else {
+            "deno"
+        };
+        let node_name = if cfg!(target_os = "windows") {
+            "node.exe"
+        } else {
+            "node"
+        };
+        let bun_name = if cfg!(target_os = "windows") {
+            "bun.exe"
+        } else {
+            "bun"
+        };
+
+        let exe_deno = exe_dir.join(deno_name);
+        let path_deno = path_dir.join(deno_name);
+        let cwd_node = cwd_dir.join(node_name);
+        let extra_bun = extra_dir.join(bun_name);
+        for p in [&exe_deno, &path_deno, &cwd_node, &extra_bun] {
+            std::fs::write(p, b"dummy").unwrap();
+            let _ = ensure_executable(p);
+        }
+
+        let path_os = std::env::join_paths([&path_dir]).unwrap();
+        let detected = find_js_runtimes_with_dirs(
+            &bin_dir,
+            Some(&exe_dir),
+            Some(&cwd_dir),
+            Some(path_os.as_os_str()),
+            &[extra_dir],
+        );
+        assert_eq!(
+            detected,
+            vec![
+                ("deno".to_string(), exe_deno),
+                ("node".to_string(), cwd_node),
+                ("bun".to_string(), extra_bun),
+            ]
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }
