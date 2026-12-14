@@ -1,6 +1,8 @@
 use crate::icons::{icon_widget, VectorIcon};
 use crate::theme::{card_frame, ThemePalette};
-use crate::ui::{icon_button, status_badge, themed_progress_bar};
+use crate::ui::{
+    dot_status_pill, icon_button, icon_button_colored, section_header, themed_progress_bar,
+};
 use crate::updater::{
     relaunch_self_and_exit, ComponentStatus, FullUpdateSnapshot, UpdateComponent, APP_VERSION,
 };
@@ -115,11 +117,11 @@ pub fn render_updater_tab(
             card_frame(p).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("Unified Engine & Application Updater")
-                                .size(15.0)
-                                .strong()
-                                .color(p.text_primary),
+                        section_header(
+                            ui,
+                            VectorIcon::Refresh,
+                            "Unified Engine & Application Updater",
+                            p,
                         );
                         let checked_lbl = if state.snapshot.checked_at.is_empty() {
                             "Check GitHub releases individually or update all outdated components at once.".to_string()
@@ -151,12 +153,13 @@ pub fn render_updater_tab(
                             };
                             if ui
                                 .add_enabled_ui(outdated_count > 0 && !state.is_checking, |ui| {
-                                    icon_button(
+                                    icon_button_colored(
                                         ui,
                                         VectorIcon::Download,
                                         &up_all_lbl,
                                         p,
-                                        Some(Color32::from_rgb(30, 112, 56)),
+                                        Some(p.cta_primary),
+                                        Some(p.cta_primary_on),
                                     )
                                 })
                                 .inner
@@ -173,12 +176,13 @@ pub fn render_updater_tab(
                         };
                         if ui
                             .add_enabled_ui(!state.is_checking && !state.is_updating, |ui| {
-                                icon_button(
+                                icon_button_colored(
                                     ui,
                                     VectorIcon::Refresh,
                                     check_lbl,
                                     p,
-                                    Some(p.accent_border),
+                                    Some(p.accent),
+                                    Some(p.accent_on),
                                 )
                             })
                             .inner
@@ -363,33 +367,50 @@ fn render_component_card(
                         ui.add_space(12.0);
 
                         if is_checking {
-                            status_badge(ui, "Checking...", p.text_muted, p.bg_input, p.border);
+                            dot_status_pill(
+                                ui,
+                                "Checking...",
+                                p.text_muted,
+                                p.text_muted,
+                                p.bg_input,
+                                p.border,
+                            );
                         } else if let Some(ref err) = status.check_error {
-                            status_badge(
+                            dot_status_pill(
                                 ui,
                                 &format!("Check Error: {err}"),
+                                p.warning,
                                 p.warning,
                                 p.warning_bg,
                                 p.warning,
                             );
                         } else if status.is_missing {
-                            status_badge(
+                            dot_status_pill(
                                 ui,
                                 "Missing (Install Required)",
+                                p.danger,
                                 p.danger,
                                 p.danger_bg,
                                 p.danger,
                             );
                         } else if status.update_available {
-                            status_badge(
+                            dot_status_pill(
                                 ui,
                                 "Update Available",
+                                p.accent,
                                 p.accent,
                                 p.accent_soft,
                                 p.accent_border,
                             );
                         } else {
-                            status_badge(ui, "Up to Date", p.success, p.success_bg, p.success);
+                            dot_status_pill(
+                                ui,
+                                "Up to Date",
+                                p.success,
+                                p.success,
+                                p.success_bg,
+                                p.success,
+                            );
                         }
                     });
                 },
@@ -404,14 +425,14 @@ fn render_component_card(
                 } else {
                     format!("Reinstall {}", component.label())
                 };
-                let fill = if status.is_missing || status.update_available {
-                    Some(p.accent_border)
+                let (fill, fg) = if status.is_missing || status.update_available {
+                    (Some(p.accent), Some(p.accent_on))
                 } else {
-                    None
+                    (None, None)
                 };
                 if ui
                     .add_enabled_ui(can_update, |ui| {
-                        icon_button(ui, VectorIcon::Download, &btn_lbl, p, fill)
+                        icon_button_colored(ui, VectorIcon::Download, &btn_lbl, p, fill, fg)
                     })
                     .inner
                     .clicked()

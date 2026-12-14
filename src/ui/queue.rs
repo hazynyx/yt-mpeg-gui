@@ -1,7 +1,9 @@
 use crate::config::AppConfig;
 use crate::icons::VectorIcon;
 use crate::theme::{card_frame, ThemePalette};
-use crate::ui::{icon_button, status_badge, themed_progress_bar};
+use crate::ui::{
+    icon_button, icon_button_colored, section_header, status_badge, themed_progress_bar,
+};
 use crate::ytdlp::{allocate_task_id, DownloadMode, DownloadTask};
 use egui::{Color32, RichText, ScrollArea, Ui};
 
@@ -164,11 +166,11 @@ pub fn render_queue_tab(
 
     // 1. Bulk URL Importer
     card_frame(p).show(ui, |ui| {
-        ui.label(
-            RichText::new("Bulk URL Importer (one URL per line)")
-                .size(13.5)
-                .strong()
-                .color(p.text_primary),
+        section_header(
+            ui,
+            VectorIcon::Queue,
+            "Bulk URL Importer (one URL per line)",
+            p,
         );
         ui.add_space(6.0);
         ui.add(
@@ -195,12 +197,13 @@ pub fn render_queue_tab(
                 });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(
+                if icon_button_colored(
                     ui,
                     VectorIcon::Plus,
                     "Add URLs to Queue",
                     p,
-                    Some(p.accent_border),
+                    Some(p.accent),
+                    Some(p.accent_on),
                 )
                 .clicked()
                 {
@@ -219,16 +222,16 @@ pub fn render_queue_tab(
         });
     });
 
-    ui.add_space(8.0);
+    ui.add_space(10.0);
 
     // 2. Queue Controls & List
     card_frame(p).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!("Batch Queue ({} items)", state.items.len()))
-                    .size(13.5)
-                    .strong()
-                    .color(p.text_primary),
+            section_header(
+                ui,
+                VectorIcon::Download,
+                &format!("Batch Queue ({} items)", state.items.len()),
+                p,
             );
             ui.add_space(8.0);
             if ui
@@ -241,12 +244,13 @@ pub fn render_queue_tab(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled_ui(!state.is_running, |ui| {
-                        icon_button(
+                        icon_button_colored(
                             ui,
                             VectorIcon::Download,
                             "Start Batch",
                             p,
-                            Some(Color32::from_rgb(30, 112, 56)),
+                            Some(p.cta_primary),
+                            Some(p.cta_primary_on),
                         )
                     })
                     .inner
@@ -277,22 +281,19 @@ pub fn render_queue_tab(
                     action = Some(QueueAction::CancelBatch);
                 }
 
-                let (p_icon, p_lbl, p_bg) = if state.is_paused {
+                let (p_icon, p_lbl, p_bg, p_fg) = if state.is_paused {
                     (
                         VectorIcon::Play,
                         "Resume Queue",
-                        Color32::from_rgb(2, 132, 199),
+                        Some(p.accent),
+                        Some(p.accent_on),
                     )
                 } else {
-                    (
-                        VectorIcon::Pause,
-                        "Pause Queue",
-                        Color32::from_rgb(161, 98, 7),
-                    )
+                    (VectorIcon::Pause, "Pause Queue", None, None)
                 };
                 if ui
                     .add_enabled_ui(state.is_running, |ui| {
-                        icon_button(ui, p_icon, p_lbl, p, Some(p_bg))
+                        icon_button_colored(ui, p_icon, p_lbl, p, p_bg, p_fg)
                     })
                     .inner
                     .clicked()

@@ -2,7 +2,7 @@ use crate::config::{AppConfig, ThemeAccent, SPONSORBLOCK_ALL_CATEGORIES};
 use crate::icons::{icon_widget, VectorIcon};
 use crate::paths::find_ffmpeg_binary;
 use crate::theme::{card_frame, ThemePalette};
-use crate::ui::{icon_button, status_badge};
+use crate::ui::{icon_button, icon_button_colored, section_header, status_badge};
 use egui::{RichText, ScrollArea, Ui};
 
 pub enum SettingsAction {
@@ -42,12 +42,7 @@ pub fn render_settings_tab(
         .show(ui, |ui| {
             // 1. Output & File Naming
             card_frame(p).show(ui, |ui| {
-                ui.label(
-                    RichText::new("Download & File Naming")
-                        .size(14.0)
-                        .strong()
-                        .color(p.text_primary),
-                );
+                section_header(ui, VectorIcon::Folder, "Download & File Naming", p);
                 ui.add_space(6.0);
                 egui::Grid::new("settings_output_grid")
                     .num_columns(2)
@@ -92,12 +87,7 @@ pub fn render_settings_tab(
             // 2. FFmpeg & Post-Processing
             card_frame(p).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("FFmpeg & Post-Processing")
-                            .size(14.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
+                    section_header(ui, VectorIcon::Tune, "FFmpeg & Post-Processing", p);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if icon_button(ui, VectorIcon::Refresh, "Manage Engines...", p, None)
                             .clicked()
@@ -393,12 +383,13 @@ pub fn render_settings_tab(
             ui.label(RichText::new(&state.notice).color(p.success).size(12.0));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if icon_button(
+            if icon_button_colored(
                 ui,
                 VectorIcon::Check,
                 "Save All Settings",
                 p,
-                Some(p.accent_border),
+                Some(p.cta_primary),
+                Some(p.cta_primary_on),
             )
             .clicked()
             {

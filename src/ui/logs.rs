@@ -1,6 +1,6 @@
 use crate::icons::VectorIcon;
 use crate::theme::{card_frame, ThemePalette};
-use crate::ui::icon_button;
+use crate::ui::{icon_button, section_header};
 use egui::{Color32, RichText, ScrollArea, Ui};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -140,12 +140,7 @@ impl LogsState {
 pub fn render_logs_tab(ui: &mut Ui, state: &mut LogsState, p: &ThemePalette) {
     card_frame(p).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("Diagnostic & Execution Logs")
-                    .size(14.0)
-                    .strong()
-                    .color(p.text_primary),
-            );
+            section_header(ui, VectorIcon::Logs, "Diagnostic & Execution Logs", p);
             ui.add_space(8.0);
             ui.label(RichText::new("Filter:").color(p.text_muted));
             egui::ComboBox::from_id_salt("logs_level_filter")

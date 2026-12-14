@@ -2,7 +2,7 @@ use crate::config::HistoryEntry;
 use crate::icons::VectorIcon;
 use crate::paths::{open_path_in_os, show_in_file_manager};
 use crate::theme::{card_frame, ThemePalette};
-use crate::ui::{format_bytes, icon_button, status_badge};
+use crate::ui::{format_bytes, icon_button, icon_button_colored, section_header, status_badge};
 use egui::{RichText, ScrollArea, Ui};
 use std::path::Path;
 
@@ -46,14 +46,11 @@ pub fn render_history_tab(
 
     card_frame(p).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "Download History ({} items)",
-                    filtered_indices.len()
-                ))
-                .size(14.0)
-                .strong()
-                .color(p.text_primary),
+            section_header(
+                ui,
+                VectorIcon::History,
+                &format!("Download History ({} items)", filtered_indices.len()),
+                p,
             );
             ui.add_space(8.0);
             ui.add(
@@ -243,12 +240,13 @@ pub fn render_history_tab(
 
                             if ui
                                 .add_enabled_ui(file_exists, |ui| {
-                                    icon_button(
+                                    icon_button_colored(
                                         ui,
                                         VectorIcon::Play,
                                         "Open",
                                         p,
-                                        Some(p.accent_border),
+                                        Some(p.accent),
+                                        Some(p.accent_on),
                                     )
                                 })
                                 .inner
