@@ -23,6 +23,11 @@ pub enum ThemeAccent {
     DarkCyan,
     DarkPurple,
     DarkEmerald,
+    DarkRose,
+    DarkAmber,
+    DarkIndigo,
+    DarkTeal,
+    LightSlate,
 }
 
 impl ThemeAccent {
@@ -31,21 +36,36 @@ impl ThemeAccent {
             ThemeAccent::DarkCyan => "dark_cyan",
             ThemeAccent::DarkPurple => "dark_purple",
             ThemeAccent::DarkEmerald => "dark_emerald",
+            ThemeAccent::DarkRose => "dark_rose",
+            ThemeAccent::DarkAmber => "dark_amber",
+            ThemeAccent::DarkIndigo => "dark_indigo",
+            ThemeAccent::DarkTeal => "dark_teal",
+            ThemeAccent::LightSlate => "light_slate",
         }
     }
 
     pub fn display_name(&self) -> &'static str {
         match self {
-            ThemeAccent::DarkCyan => "Dark Cyan",
-            ThemeAccent::DarkPurple => "Dark Purple",
-            ThemeAccent::DarkEmerald => "Dark Emerald",
+            ThemeAccent::DarkCyan => "Midnight Cyan",
+            ThemeAccent::DarkPurple => "Royal Violet",
+            ThemeAccent::DarkEmerald => "Emerald Studio",
+            ThemeAccent::DarkRose => "Crimson Rose",
+            ThemeAccent::DarkAmber => "Sunset Amber",
+            ThemeAccent::DarkIndigo => "Ocean Indigo",
+            ThemeAccent::DarkTeal => "Cyber Teal",
+            ThemeAccent::LightSlate => "Clean Light",
         }
     }
 
     pub fn from_str_lossy(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
-            "dark_purple" | "purple" => ThemeAccent::DarkPurple,
-            "dark_emerald" | "emerald" => ThemeAccent::DarkEmerald,
+            "dark_purple" | "purple" | "royal_violet" => ThemeAccent::DarkPurple,
+            "dark_emerald" | "emerald" | "emerald_studio" => ThemeAccent::DarkEmerald,
+            "dark_rose" | "rose" | "crimson_rose" => ThemeAccent::DarkRose,
+            "dark_amber" | "amber" | "sunset_amber" => ThemeAccent::DarkAmber,
+            "dark_indigo" | "indigo" | "ocean_indigo" => ThemeAccent::DarkIndigo,
+            "dark_teal" | "teal" | "cyber_teal" => ThemeAccent::DarkTeal,
+            "light_slate" | "light" | "clean_light" => ThemeAccent::LightSlate,
             _ => ThemeAccent::DarkCyan,
         }
     }
@@ -55,6 +75,11 @@ impl ThemeAccent {
             ThemeAccent::DarkCyan,
             ThemeAccent::DarkPurple,
             ThemeAccent::DarkEmerald,
+            ThemeAccent::DarkRose,
+            ThemeAccent::DarkAmber,
+            ThemeAccent::DarkIndigo,
+            ThemeAccent::DarkTeal,
+            ThemeAccent::LightSlate,
         ]
     }
 }
