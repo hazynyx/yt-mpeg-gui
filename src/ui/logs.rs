@@ -1,7 +1,7 @@
 use crate::icons::VectorIcon;
 use crate::theme::{card_frame, ThemePalette};
 use crate::ui::{icon_button, section_header};
-use egui::{Color32, RichText, ScrollArea, Ui};
+use egui::{RichText, ScrollArea, Ui};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -261,7 +261,7 @@ pub fn render_logs_tab(ui: &mut Ui, state: &mut LogsState, p: &ThemePalette) {
                                 RichText::new(&entry.message)
                                     .monospace()
                                     .size(12.0)
-                                    .color(Color32::from_rgb(218, 226, 236)),
+                                    .color(p.text_primary),
                             );
                         });
                     }

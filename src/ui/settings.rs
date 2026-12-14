@@ -1,9 +1,9 @@
 use crate::config::{AppConfig, ThemeAccent, SPONSORBLOCK_ALL_CATEGORIES};
-use crate::icons::{icon_widget, VectorIcon};
+use crate::icons::{icon_widget, paint_icon, VectorIcon};
 use crate::paths::find_ffmpeg_binary;
 use crate::theme::{card_frame, ThemePalette};
 use crate::ui::{icon_button, icon_button_colored, section_header, status_badge};
-use egui::{RichText, ScrollArea, Ui};
+use egui::{CornerRadius, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
 
 pub enum SettingsAction {
     Save(Box<AppConfig>),
@@ -40,6 +40,35 @@ pub fn render_settings_tab(
         .max_height(avail_h - 48.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // 0. Theme & Color Palette (live visual swatches)
+            card_frame(p).show(ui, |ui| {
+                let inner_w = ui.available_width();
+                ui.set_min_width(inner_w);
+                section_header(ui, VectorIcon::Tune, "Theme & Color Palette", p);
+                ui.add_space(6.0);
+                let current_theme = state.draft.theme_accent();
+                let cols = if inner_w >= 640.0 { 4 } else { 2 };
+                let gap = 8.0;
+                let tile_w = ((inner_w - gap * (cols as f32 - 1.0)) / cols as f32).max(140.0);
+
+                for row in ThemeAccent::all().chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for &t in row {
+                            if theme_swatch_tile(ui, t, current_theme == t, tile_w, p).clicked() {
+                                state.draft.theme = t.as_str().to_string();
+                                state.notice =
+                                    format!("Applied theme: {}", t.display_name());
+                                action = Some(SettingsAction::ThemeChanged(t));
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
+            });
+
+            ui.add_space(8.0);
+
             // 1. Output & File Naming
             card_frame(p).show(ui, |ui| {
                 section_header(ui, VectorIcon::Folder, "Download & File Naming", p);
@@ -326,34 +355,12 @@ pub fn render_settings_tab(
 
             // 5. Appearance, Startup & Extra Args
             card_frame(p).show(ui, |ui| {
-                ui.label(
-                    RichText::new("Appearance, Updates & Custom Options")
-                        .size(14.0)
-                        .strong()
-                        .color(p.text_primary),
-                );
+                section_header(ui, VectorIcon::Settings, "Updates & Custom Options", p);
                 ui.add_space(6.0);
                 egui::Grid::new("settings_adv_grid")
                     .num_columns(2)
                     .spacing([14.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Theme Accent:");
-                        let current_theme = state.draft.theme_accent();
-                        egui::ComboBox::from_id_salt("settings_theme_accent")
-                            .selected_text(current_theme.display_name())
-                            .show_ui(ui, |ui| {
-                                for &t in ThemeAccent::all() {
-                                    if ui
-                                        .selectable_label(current_theme == t, t.display_name())
-                                        .clicked()
-                                    {
-                                        state.draft.theme = t.as_str().to_string();
-                                        action = Some(SettingsAction::ThemeChanged(t));
-                                    }
-                                }
-                            });
-                        ui.end_row();
-
                         ui.label("Extra yt-dlp Arguments:");
                         ui.add(
                             egui::TextEdit::singleline(&mut state.draft.custom_args)
@@ -427,4 +434,94 @@ pub fn render_settings_tab(
     }
 
     action
+}
+
+fn theme_swatch_tile(
+    ui: &mut Ui,
+    theme: ThemeAccent,
+    selected: bool,
+    width: f32,
+    p: &ThemePalette,
+) -> egui::Response {
+    let preview = ThemePalette::for_accent(theme);
+    let desired = Vec2::new(width, 52.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let bg = if selected {
+            p.accent_soft.gamma_multiply(0.75)
+        } else if resp.hovered() {
+            p.bg_hover
+        } else {
+            p.bg_input
+        };
+        let border = if selected {
+            p.accent
+        } else if resp.hovered() {
+            p.accent_border
+        } else {
+            p.border
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(8),
+            bg,
+            Stroke::new(if selected { 1.5_f32 } else { 1.0_f32 }, border),
+            egui::StrokeKind::Middle,
+        );
+
+        // Swatch preview box (surface + accent + CTA color dots)
+        let swatch_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 8.0, rect.top() + 8.0),
+            Vec2::new(rect.width() - 16.0, 16.0),
+        );
+        ui.painter().rect(
+            swatch_rect,
+            CornerRadius::same(4),
+            preview.bg_app,
+            Stroke::new(1.0_f32, preview.border),
+            egui::StrokeKind::Middle,
+        );
+        let card_strip = egui::Rect::from_min_size(
+            egui::pos2(swatch_rect.left() + 18.0, swatch_rect.top() + 2.0),
+            Vec2::new((swatch_rect.width() - 22.0).max(20.0), 12.0),
+        );
+        ui.painter()
+            .rect_filled(card_strip, CornerRadius::same(3), preview.bg_card);
+
+        let cy = swatch_rect.center().y;
+        ui.painter()
+            .circle_filled(egui::pos2(card_strip.left() + 9.0, cy), 4.0, preview.accent);
+        ui.painter().circle_filled(
+            egui::pos2(card_strip.left() + 21.0, cy),
+            4.0,
+            preview.cta_primary,
+        );
+        ui.painter().circle_filled(
+            egui::pos2(card_strip.left() + 33.0, cy),
+            4.0,
+            preview.warning,
+        );
+
+        let text_col = if selected {
+            p.text_primary
+        } else {
+            p.text_muted
+        };
+        let galley = ui.painter().layout_no_wrap(
+            theme.display_name().to_string(),
+            egui::FontId::proportional(11.5),
+            text_col,
+        );
+        let text_pos = egui::pos2(rect.left() + 10.0, rect.bottom() - galley.size().y - 7.0);
+        ui.painter().galley(text_pos, galley, text_col);
+
+        if selected {
+            let ck_rect = egui::Rect::from_center_size(
+                egui::pos2(rect.right() - 15.0, rect.bottom() - 14.0),
+                Vec2::splat(12.0),
+            );
+            paint_icon(ui, ck_rect, VectorIcon::Check, p.accent);
+        }
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

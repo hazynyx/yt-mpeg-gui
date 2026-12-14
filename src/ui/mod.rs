@@ -411,13 +411,18 @@ pub fn themed_progress_bar(
         if let Some(lbl) = text {
             let font_size = (rect.height() * 0.65).clamp(10.0, 12.0);
             let font_id = egui::FontId::proportional(font_size);
+            let txt_col = if frac > 0.5 || !p.is_light {
+                Color32::WHITE
+            } else {
+                p.text_primary
+            };
             let galley = ui
                 .painter()
-                .layout_no_wrap(lbl.to_string(), font_id, Color32::WHITE);
+                .layout_no_wrap(lbl.to_string(), font_id, txt_col);
             let pos = rect.center() - galley.size() * 0.5;
             ui.painter()
                 .with_clip_rect(rect)
-                .galley(pos, galley, Color32::WHITE);
+                .galley(pos, galley, txt_col);
         }
     }
 

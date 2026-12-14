@@ -874,6 +874,8 @@ impl eframe::App for YtMpegApp {
                             }
                             SettingsAction::ThemeChanged(accent) => {
                                 self.palette = apply_theme(ctx, accent);
+                                self.config.theme = accent.as_str().to_string();
+                                let _ = self.storage.save_config(&self.config);
                             }
                             SettingsAction::OpenUpdater => {
                                 self.active_tab = ActiveTab::Updates;
