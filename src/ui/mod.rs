@@ -18,28 +18,36 @@ pub fn icon_button(
     p: &ThemePalette,
     accent_fill: Option<Color32>,
 ) -> Response {
-    let icon_color = if accent_fill.is_some() {
-        Color32::WHITE
-    } else {
-        p.text_primary
-    };
-    let text_color = if accent_fill.is_some() {
-        Color32::WHITE
-    } else {
-        p.text_primary
-    };
+    icon_button_colored(ui, icon, label, p, accent_fill, None)
+}
+
+pub fn icon_button_colored(
+    ui: &mut Ui,
+    icon: VectorIcon,
+    label: &str,
+    p: &ThemePalette,
+    accent_fill: Option<Color32>,
+    fg_override: Option<Color32>,
+) -> Response {
+    let text_color = fg_override.unwrap_or_else(|| {
+        if accent_fill.is_some() {
+            Color32::WHITE
+        } else {
+            p.text_primary
+        }
+    });
 
     let font_id = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font_id, text_color);
     let icon_size = 14.0;
-    let gap = if label.is_empty() { 0.0 } else { 6.0 };
-    let pad_x = 10.0;
-    let pad_y = 6.0;
+    let gap = if label.is_empty() { 0.0 } else { 7.0 };
+    let pad_x = 12.0;
+    let pad_y = 7.0;
     let desired_size = Vec2::new(
         pad_x * 2.0 + icon_size + gap + galley.size().x,
-        (galley.size().y.max(icon_size) + pad_y * 2.0).max(28.0),
+        (galley.size().y.max(icon_size) + pad_y * 2.0).max(32.0),
     );
 
     let (rect, response) = ui.allocate_exact_size(desired_size, Sense::click());
@@ -47,22 +55,22 @@ pub fn icon_button(
         let enabled = ui.is_enabled();
         let bg = if let Some(base) = accent_fill {
             if !enabled {
-                base.gamma_multiply(0.35)
+                base.gamma_multiply(0.32)
             } else if response.is_pointer_button_down_on() {
-                base.gamma_multiply(0.85)
+                base.gamma_multiply(0.86)
             } else if response.hovered() {
-                base.gamma_multiply(1.15)
+                base.gamma_multiply(1.12)
             } else {
                 base
             }
         } else if !enabled {
-            Color32::from_rgb(24, 26, 32)
+            p.bg_input
         } else if response.is_pointer_button_down_on() {
             p.accent_soft
         } else if response.hovered() {
             p.bg_hover
         } else {
-            Color32::from_rgb(32, 36, 44)
+            p.bg_card_alt
         };
 
         let border_col = if !enabled {
@@ -77,17 +85,13 @@ pub fn icon_button(
 
         ui.painter().rect(
             rect,
-            CornerRadius::same(5),
+            CornerRadius::same(8),
             bg,
             Stroke::new(1.0_f32, border_col),
             egui::StrokeKind::Middle,
         );
 
-        let fg = if enabled {
-            icon_color
-        } else {
-            p.text_muted.gamma_multiply(0.6)
-        };
+        let fg = if enabled { text_color } else { p.text_dim };
 
         let icon_rect = egui::Rect::from_center_size(
             egui::pos2(rect.left() + pad_x + icon_size * 0.5, rect.center().y),
@@ -108,7 +112,187 @@ pub fn icon_button(
             ui.painter().galley(text_pos, text_galley, fg);
         }
     }
-    response
+    if ui.is_enabled() {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+pub fn section_header(ui: &mut Ui, icon: VectorIcon, title: &str, p: &ThemePalette) {
+    ui.horizontal(|ui| {
+        crate::icons::icon_widget(ui, icon, 15.0, p.accent);
+        ui.label(
+            RichText::new(title)
+                .size(13.5)
+                .strong()
+                .color(p.text_primary),
+        );
+    });
+}
+
+pub fn dot_status_pill(
+    ui: &mut Ui,
+    text: &str,
+    dot_color: Color32,
+    fg: Color32,
+    bg: Color32,
+    border: Color32,
+) -> Response {
+    let font_id = egui::FontId::proportional(11.0);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font_id, fg);
+    let dot_d = 6.0;
+    let gap = 6.0;
+    let pad = Vec2::new(9.0, 4.0);
+    let desired = Vec2::new(
+        pad.x * 2.0 + dot_d + gap + galley.size().x,
+        (galley.size().y + pad.y * 2.0).max(22.0),
+    );
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(11),
+            bg,
+            Stroke::new(1.0_f32, border),
+            egui::StrokeKind::Middle,
+        );
+        let dot_center = egui::pos2(rect.left() + pad.x + dot_d * 0.5, rect.center().y);
+        ui.painter()
+            .circle_filled(dot_center, dot_d * 0.5, dot_color);
+        let text_pos = egui::pos2(
+            dot_center.x + dot_d * 0.5 + gap,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, fg);
+    }
+    resp
+}
+
+pub fn segmented_toggle<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    current: &mut T,
+    options: &[(T, &str)],
+    p: &ThemePalette,
+    accent_selected: bool,
+) -> bool {
+    let mut changed = false;
+    egui::Frame::new()
+        .fill(p.bg_input)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for &(val, label) in options {
+                    let selected = *current == val;
+                    let fg = if selected {
+                        if accent_selected {
+                            p.accent_on
+                        } else {
+                            p.text_primary
+                        }
+                    } else {
+                        p.text_muted
+                    };
+                    let font_id = egui::FontId::proportional(11.5);
+                    let galley = ui.painter().layout_no_wrap(label.to_string(), font_id, fg);
+                    let desired = Vec2::new(galley.size().x + 18.0, 24.0);
+                    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+                    if ui.is_rect_visible(rect) {
+                        let bg = if selected {
+                            if accent_selected {
+                                p.accent
+                            } else {
+                                p.bg_hover
+                            }
+                        } else if resp.hovered() {
+                            p.bg_card_alt
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        if bg != Color32::TRANSPARENT {
+                            ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+                        }
+                        let text_pos = rect.center() - galley.size() * 0.5;
+                        ui.painter().galley(text_pos, galley, fg);
+                    }
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.clicked() && !selected {
+                        *current = val;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
+}
+
+pub fn toggle_chip(ui: &mut Ui, checked: &mut bool, label: &str, p: &ThemePalette) -> Response {
+    let font_id = egui::FontId::proportional(11.5);
+    let fg = if *checked {
+        p.text_primary
+    } else {
+        p.text_muted
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font_id, fg);
+    let box_sz = 14.0;
+    let gap = 7.0;
+    let pad_x = 10.0;
+    let desired = Vec2::new(pad_x * 2.0 + box_sz + gap + galley.size().x, 26.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    if resp.clicked() {
+        *checked = !*checked;
+    }
+    if ui.is_rect_visible(rect) {
+        let bg = if *checked {
+            p.accent_soft.gamma_multiply(0.55)
+        } else if resp.hovered() {
+            p.bg_card_alt
+        } else {
+            p.bg_input
+        };
+        let border = if resp.hovered() {
+            p.accent_border
+        } else if *checked {
+            p.accent_border.gamma_multiply(0.6)
+        } else {
+            p.border
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(7),
+            bg,
+            Stroke::new(1.0_f32, border),
+            egui::StrokeKind::Middle,
+        );
+
+        let cb_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + pad_x + box_sz * 0.5, rect.center().y),
+            Vec2::splat(box_sz),
+        );
+        if *checked {
+            ui.painter()
+                .rect_filled(cb_rect, CornerRadius::same(4), p.accent);
+            paint_icon(ui, cb_rect.shrink(2.0), VectorIcon::Check, p.accent_on);
+        } else {
+            ui.painter().rect(
+                cb_rect,
+                CornerRadius::same(4),
+                p.bg_card_alt,
+                Stroke::new(1.0_f32, p.border_subtle),
+                egui::StrokeKind::Middle,
+            );
+        }
+
+        let text_pos = egui::pos2(
+            cb_rect.right() + gap,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, fg);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 pub fn status_badge(
@@ -121,11 +305,11 @@ pub fn status_badge(
     egui::Frame::new()
         .fill(bg)
         .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(egui::Margin::symmetric(10, 4))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
             ui.add(
-                egui::Label::new(RichText::new(text).size(11.5).strong().color(fg))
+                egui::Label::new(RichText::new(text).size(11.0).strong().color(fg))
                     .selectable(false),
             );
         })
@@ -139,11 +323,9 @@ pub fn clickable_badge(
     bg: Color32,
     border: Color32,
 ) -> Response {
-    let font_id = egui::FontId::proportional(11.5);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), font_id.clone(), fg);
-    let pad = Vec2::new(10.0, 5.0);
+    let font_id = egui::FontId::proportional(11.0);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font_id, fg);
+    let pad = Vec2::new(9.0, 4.0);
     let desired = galley.size() + pad * 2.0;
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
     if ui.is_rect_visible(rect) {
@@ -154,7 +336,7 @@ pub fn clickable_badge(
         };
         ui.painter().rect(
             rect,
-            CornerRadius::same(12),
+            CornerRadius::same(6),
             fill,
             Stroke::new(1.0_f32, if response.hovered() { fg } else { border }),
             egui::StrokeKind::Middle,
@@ -178,7 +360,7 @@ pub fn themed_progress_bar(
     } else {
         0.0
     };
-    let size = Vec2::new(width.max(24.0), height.max(8.0));
+    let size = Vec2::new(width.max(24.0), height.max(6.0));
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
 
     response.widget_info(|| {
@@ -194,7 +376,7 @@ pub fn themed_progress_bar(
     if ui.is_rect_visible(rect) {
         let radius = (rect.height() * 0.5).min(6.0);
         let cr = CornerRadius::same(radius.round() as u8);
-        let track_bg = Color32::from_rgb(28, 32, 42);
+        let track_bg = p.bg_card_alt;
 
         ui.painter().rect(
             rect,
@@ -211,11 +393,7 @@ pub fn themed_progress_bar(
                 let fill_rect =
                     egui::Rect::from_min_size(inner.min, Vec2::new(fill_w, inner.height()));
                 let fill_cr = CornerRadius::same((radius - 1.0).max(1.0).round() as u8);
-                let fill_col = if frac >= 1.0 {
-                    Color32::from_rgb(22, 138, 78)
-                } else {
-                    p.accent_border
-                };
+                let fill_col = if frac >= 1.0 { p.success } else { p.accent };
                 ui.painter()
                     .with_clip_rect(inner)
                     .rect_filled(fill_rect, fill_cr, fill_col);
@@ -223,7 +401,7 @@ pub fn themed_progress_bar(
         }
 
         if let Some(lbl) = text {
-            let font_size = (rect.height() * 0.65).clamp(10.0, 12.5);
+            let font_size = (rect.height() * 0.65).clamp(10.0, 12.0);
             let font_id = egui::FontId::proportional(font_size);
             let galley = ui
                 .painter()

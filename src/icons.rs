@@ -27,6 +27,8 @@ pub enum VectorIcon {
     ArrowDown,
     Copy,
     Shield,
+    Link,
+    Tune,
 }
 
 pub fn load_color_image_from_bytes(bytes: &[u8]) -> Result<ColorImage, String> {
@@ -315,6 +317,26 @@ pub fn paint_icon(ui: &Ui, rect: Rect, icon: VectorIcon, color: Color32) {
                 Pos2::new(cx, t),
             ];
             p.add(egui::Shape::line(pts, stroke));
+        }
+        VectorIcon::Link => {
+            let left_box = Rect::from_min_max(
+                Pos2::new(l, cy - h * 0.22),
+                Pos2::new(cx + w * 0.1, cy + h * 0.22),
+            );
+            let right_box = Rect::from_min_max(
+                Pos2::new(cx - w * 0.1, cy - h * 0.22),
+                Pos2::new(r, cy + h * 0.22),
+            );
+            p.rect_stroke(left_box, h * 0.2, stroke, egui::StrokeKind::Middle);
+            p.rect_stroke(right_box, h * 0.2, stroke, egui::StrokeKind::Middle);
+        }
+        VectorIcon::Tune => {
+            for (idx, knob_x) in [0.35_f32, 0.7, 0.45].iter().enumerate() {
+                let y = t + h * (0.2 + idx as f32 * 0.3);
+                let kx = l + w * knob_x;
+                p.line_segment([Pos2::new(l, y), Pos2::new(r, y)], stroke);
+                p.circle_filled(Pos2::new(kx, y), (w * 0.13).max(1.8), color);
+            }
         }
     }
 }
