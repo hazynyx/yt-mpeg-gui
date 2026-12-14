@@ -16,7 +16,7 @@ use crate::icons::load_window_icon_data;
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("YT-DLP & FFmpeg GUI Studio")
-        .with_inner_size([1140.0, 780.0])
+        .with_inner_size([1220.0, 800.0])
         .with_min_inner_size([920.0, 640.0]);
 
     if let Some(icon) = load_window_icon_data() {

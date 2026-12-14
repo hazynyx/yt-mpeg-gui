@@ -14,7 +14,7 @@ use crate::ui::logs::{render_logs_tab, LogsState};
 use crate::ui::queue::{render_queue_tab, QueueAction, QueueItemStatus, QueueState};
 use crate::ui::settings::{render_settings_tab, SettingsAction, SettingsState};
 use crate::ui::updater::{render_updater_tab, UpdaterAction, UpdaterState};
-use crate::ui::{clickable_badge, icon_button, themed_progress_bar};
+use crate::ui::{icon_button, themed_progress_bar};
 use crate::updater::{
     cleanup_old_self_update_file, spawn_check_updates, spawn_update_components, UpdateComponent,
     UpdaterEvent, APP_VERSION,
@@ -58,17 +58,6 @@ impl ActiveTab {
             ActiveTab::Logs => VectorIcon::Logs,
             ActiveTab::Updates => VectorIcon::Refresh,
         }
-    }
-
-    fn all() -> &'static [ActiveTab] {
-        &[
-            ActiveTab::Downloader,
-            ActiveTab::Queue,
-            ActiveTab::History,
-            ActiveTab::Settings,
-            ActiveTab::Logs,
-            ActiveTab::Updates,
-        ]
     }
 }
 
@@ -630,86 +619,105 @@ impl eframe::App for YtMpegApp {
 
         let p = self.palette;
 
-        // Top Navigation & Status Header
-        egui::TopBottomPanel::top("top_header_panel")
+        // Left Navigation Sidebar (Stitch design system)
+        let compact_rail = ctx.screen_rect().width() < 980.0;
+        let sidebar_w = if compact_rail { 64.0 } else { 210.0 };
+        egui::SidePanel::left("left_nav_sidebar")
+            .resizable(false)
+            .exact_width(sidebar_w)
             .frame(
                 egui::Frame::new()
-                    .fill(p.bg_header)
+                    .fill(p.bg_sidebar)
                     .stroke(egui::Stroke::new(1.0_f32, p.border))
-                    .inner_margin(egui::Margin::symmetric(14, 10)),
+                    .inner_margin(egui::Margin::symmetric(
+                        if compact_rail { 8 } else { 12 },
+                        14,
+                    )),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some(ref logo) = self.logo_texture {
-                        ui.image((logo.id(), Vec2::splat(28.0)));
-                        ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    // Top Brand Header
+                    if compact_rail {
+                        ui.vertical_centered(|ui| {
+                            if let Some(ref logo) = self.logo_texture {
+                                ui.image((logo.id(), Vec2::splat(30.0)));
+                            }
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            if let Some(ref logo) = self.logo_texture {
+                                ui.image((logo.id(), Vec2::splat(30.0)));
+                                ui.add_space(4.0);
+                            }
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(
+                                    RichText::new("YT-DLP & FFmpeg")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(p.text_primary),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    ui.label(
+                                        RichText::new("yt-mpeg-gui").size(10.5).color(p.text_muted),
+                                    );
+                                    egui::Frame::new()
+                                        .fill(p.bg_card)
+                                        .stroke(egui::Stroke::new(1.0_f32, p.border))
+                                        .corner_radius(egui::CornerRadius::same(4))
+                                        .inner_margin(egui::Margin::symmetric(5, 1))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(format!("v{APP_VERSION}"))
+                                                    .size(9.5)
+                                                    .strong()
+                                                    .color(p.accent),
+                                            );
+                                        });
+                                });
+                            });
+                        });
                     }
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("YT-DLP & FFmpeg GUI Studio")
-                                .size(15.5)
-                                .strong()
-                                .color(p.text_primary),
-                        );
-                        ui.label(
-                            RichText::new("Native Rust Media Downloader & Processor")
-                                .size(11.0)
-                                .color(p.text_muted),
-                        );
-                    });
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let app_badge_txt = if self.updater.snapshot.app.update_available {
-                            format!(
-                                "App v{APP_VERSION} -> v{}",
-                                self.updater.snapshot.app.latest_version
-                            )
-                        } else {
-                            format!("App v{APP_VERSION}")
-                        };
-                        let (app_fg, app_bg, app_bd) = if self.updater.snapshot.app.update_available
+                    ui.add_space(14.0);
+
+                    // Primary Navigation
+                    for &tab in &[
+                        ActiveTab::Downloader,
+                        ActiveTab::Queue,
+                        ActiveTab::History,
+                        ActiveTab::Settings,
+                    ] {
+                        let selected = self.active_tab == tab;
+                        let count_badge = if tab == ActiveTab::Queue && !self.queue.items.is_empty()
                         {
-                            (p.accent, p.accent_soft, p.accent_border)
+                            Some(self.queue.items.len())
                         } else {
-                            (p.text_muted, p.bg_card, p.border)
+                            None
                         };
-                        if clickable_badge(ui, &app_badge_txt, app_fg, app_bg, app_bd)
-                            .on_hover_text("Open Updates / About")
-                            .clicked()
+                        if sidebar_nav_button(
+                            ui,
+                            tab.icon(),
+                            tab.label(),
+                            selected,
+                            count_badge,
+                            compact_rail,
+                            &p,
+                        )
+                        .clicked()
                         {
-                            self.active_tab = ActiveTab::Updates;
+                            self.active_tab = tab;
                         }
+                        ui.add_space(3.0);
+                    }
+                });
 
-                        let (ff_fg, ff_bg, ff_bd) = if !self.ffmpeg_badge_ready {
-                            (p.danger, p.danger_bg, p.danger)
-                        } else if self.updater.snapshot.ffmpeg.update_available {
-                            (p.warning, p.warning_bg, p.warning)
-                        } else {
-                            (p.success, p.success_bg, p.success)
-                        };
-                        if clickable_badge(ui, &self.ffmpeg_badge_label, ff_fg, ff_bg, ff_bd)
-                            .on_hover_text("Click to manage FFmpeg updates")
-                            .clicked()
-                        {
-                            self.active_tab = ActiveTab::Updates;
-                        }
-
-                        let yt_txt = format!("yt-dlp {}", self.ytdlp_badge_ver);
-                        let (yt_fg, yt_bg, yt_bd) = if self.updater.snapshot.ytdlp.is_missing {
-                            (p.danger, p.danger_bg, p.danger)
-                        } else if self.updater.snapshot.ytdlp.update_available {
-                            (p.accent, p.accent_soft, p.accent_border)
-                        } else {
-                            (p.success, p.success_bg, p.success)
-                        };
-                        if clickable_badge(ui, &yt_txt, yt_fg, yt_bg, yt_bd)
-                            .on_hover_text("Click to manage yt-dlp updates")
-                            .clicked()
-                        {
-                            self.active_tab = ActiveTab::Updates;
-                        }
-
-                        if icon_button(ui, VectorIcon::Folder, "Downloads", &p, None)
+                // Bottom Pinned Utility Nav & Engine Status
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    // Pinned Engine Status Card
+                    if compact_rail {
+                        if icon_button(ui, VectorIcon::Folder, "", &p, None)
                             .on_hover_text("Open download folder")
                             .clicked()
                         {
@@ -717,25 +725,114 @@ impl eframe::App for YtMpegApp {
                             let _ = std::fs::create_dir_all(&dir);
                             let _ = open_path_in_os(&dir);
                         }
-                    });
-                });
+                    } else {
+                        egui::Frame::new()
+                            .fill(p.bg_card)
+                            .stroke(egui::Stroke::new(1.0_f32, p.border))
+                            .corner_radius(egui::CornerRadius::same(8))
+                            .inner_margin(egui::Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 5.0;
 
-                ui.add_space(8.0);
+                                let yt_dot = if self.updater.snapshot.ytdlp.is_missing {
+                                    p.danger
+                                } else if self.updater.snapshot.ytdlp.update_available {
+                                    p.warning
+                                } else {
+                                    p.success
+                                };
+                                let yt_lbl = format!("yt-dlp {}", self.ytdlp_badge_ver);
+                                if sidebar_status_row(ui, yt_dot, &yt_lbl, &p)
+                                    .on_hover_text("Click to manage yt-dlp updates")
+                                    .clicked()
+                                {
+                                    self.active_tab = ActiveTab::Updates;
+                                }
 
-                // Tab Bar
-                ui.horizontal_wrapped(|ui| {
-                    for &tab in ActiveTab::all() {
+                                let ff_dot = if !self.ffmpeg_badge_ready {
+                                    p.danger
+                                } else if self.updater.snapshot.ffmpeg.update_available {
+                                    p.warning
+                                } else {
+                                    p.success
+                                };
+                                if sidebar_status_row(ui, ff_dot, &self.ffmpeg_badge_label, &p)
+                                    .on_hover_text("Click to manage FFmpeg updates")
+                                    .clicked()
+                                {
+                                    self.active_tab = ActiveTab::Updates;
+                                }
+
+                                let (app_dot, app_lbl) =
+                                    if self.updater.snapshot.app.update_available {
+                                        (
+                                            p.accent,
+                                            format!(
+                                                "App v{APP_VERSION} -> v{}",
+                                                self.updater.snapshot.app.latest_version
+                                            ),
+                                        )
+                                    } else {
+                                        (p.accent, "App Up to Date".to_string())
+                                    };
+                                if sidebar_status_row(ui, app_dot, &app_lbl, &p)
+                                    .on_hover_text("Open Updates / About")
+                                    .clicked()
+                                {
+                                    self.active_tab = ActiveTab::Updates;
+                                }
+
+                                ui.add_space(2.0);
+                                let full_w = ui.available_width();
+                                if ui
+                                    .allocate_ui_with_layout(
+                                        Vec2::new(full_w, 30.0),
+                                        egui::Layout::centered_and_justified(
+                                            egui::Direction::LeftToRight,
+                                        ),
+                                        |ui| {
+                                            icon_button(
+                                                ui,
+                                                VectorIcon::Folder,
+                                                "Open Downloads",
+                                                &p,
+                                                None,
+                                            )
+                                        },
+                                    )
+                                    .inner
+                                    .on_hover_text("Open download folder")
+                                    .clicked()
+                                {
+                                    let dir = PathBuf::from(&self.config.download_dir);
+                                    let _ = std::fs::create_dir_all(&dir);
+                                    let _ = open_path_in_os(&dir);
+                                }
+                            });
+
+                        ui.add_space(8.0);
+                    }
+
+                    // Bottom Divider + Utility Navigation (bottom_up order: Updates then Logs)
+                    for &tab in &[ActiveTab::Updates, ActiveTab::Logs] {
                         let selected = self.active_tab == tab;
-                        let lbl = if tab == ActiveTab::Queue && !self.queue.items.is_empty() {
-                            format!("{} ({})", tab.label(), self.queue.items.len())
-                        } else {
-                            tab.label().to_string()
-                        };
-                        let resp = nav_tab_button(ui, tab.icon(), &lbl, selected, &p);
-                        if resp.clicked() {
+                        if sidebar_nav_button(
+                            ui,
+                            tab.icon(),
+                            tab.label(),
+                            selected,
+                            None,
+                            compact_rail,
+                            &p,
+                        )
+                        .clicked()
+                        {
                             self.active_tab = tab;
                         }
+                        ui.add_space(3.0);
                     }
+                    ui.add(egui::Separator::default().spacing(6.0));
                 });
             });
 
@@ -747,7 +844,7 @@ impl eframe::App for YtMpegApp {
             .frame(
                 egui::Frame::new()
                     .fill(p.bg_app)
-                    .inner_margin(egui::Margin::same(14)),
+                    .inner_margin(egui::Margin::same(16)),
             )
             .show(ctx, |ui| match self.active_tab {
                 ActiveTab::Downloader => {
@@ -977,55 +1074,132 @@ impl eframe::App for YtMpegApp {
     }
 }
 
-fn nav_tab_button(
+fn sidebar_nav_button(
     ui: &mut egui::Ui,
     icon: VectorIcon,
     label: &str,
     selected: bool,
+    count_badge: Option<usize>,
+    compact: bool,
     p: &ThemePalette,
 ) -> egui::Response {
-    let font_id = egui::TextStyle::Button.resolve(ui.style());
-    let fg = if selected {
-        Color32::WHITE
-    } else {
-        p.text_muted
-    };
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font_id, fg);
-    let icon_sz = 14.0;
-    let gap = 6.0;
-    let pad_x = 12.0;
-    let pad_y = 7.0;
-    let desired = Vec2::new(
-        pad_x * 2.0 + icon_sz + gap + galley.size().x,
-        galley.size().y.max(icon_sz) + pad_y * 2.0,
-    );
-    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    let w = ui.available_width();
+    let h = 34.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let bg = if selected {
-            p.accent_soft
+            p.bg_card_alt
         } else if resp.hovered() {
-            p.bg_hover
-        } else {
             p.bg_card
+        } else {
+            Color32::TRANSPARENT
         };
-        let border = if selected { p.accent_border } else { p.border };
-        ui.painter().rect(
-            rect,
-            egui::CornerRadius::same(6),
-            bg,
-            egui::Stroke::new(1.0_f32, border),
-            egui::StrokeKind::Middle,
+        if bg != Color32::TRANSPARENT {
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(8), bg);
+        }
+        if selected {
+            let pill = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.top() + 6.0),
+                egui::pos2(rect.left() + 3.0, rect.bottom() - 6.0),
+            );
+            ui.painter().rect_filled(
+                pill,
+                egui::CornerRadius {
+                    nw: 0,
+                    sw: 0,
+                    ne: 3,
+                    se: 3,
+                },
+                p.accent,
+            );
+        }
+
+        let fg = if selected {
+            p.accent
+        } else if resp.hovered() {
+            p.text_primary
+        } else {
+            p.text_muted
+        };
+        let icon_sz = 16.0;
+        if compact {
+            let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(icon_sz));
+            paint_icon(ui, icon_rect, icon, fg);
+        } else {
+            let pad_x = 12.0;
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + pad_x + icon_sz * 0.5, rect.center().y),
+                Vec2::splat(icon_sz),
+            );
+            paint_icon(ui, icon_rect, icon, fg);
+            let font_id = egui::FontId::proportional(12.5);
+            let text_col = if selected { p.text_primary } else { fg };
+            let galley = ui
+                .painter()
+                .layout_no_wrap(label.to_string(), font_id, text_col);
+            let text_pos = egui::pos2(
+                icon_rect.right() + 10.0,
+                rect.center().y - galley.size().y * 0.5,
+            );
+            ui.painter().galley(text_pos, galley, text_col);
+
+            if let Some(cnt) = count_badge {
+                let badge_txt = cnt.to_string();
+                let b_galley = ui.painter().layout_no_wrap(
+                    badge_txt,
+                    egui::FontId::proportional(10.5),
+                    p.text_primary,
+                );
+                let bw = (b_galley.size().x + 12.0).max(20.0);
+                let bh = 18.0;
+                let b_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.right() - 10.0 - bw * 0.5, rect.center().y),
+                    Vec2::new(bw, bh),
+                );
+                ui.painter()
+                    .rect_filled(b_rect, egui::CornerRadius::same(9), p.bg_hover);
+                let b_pos = b_rect.center() - b_galley.size() * 0.5;
+                ui.painter().galley(b_pos, b_galley, p.text_primary);
+            }
+        }
+    }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if compact {
+        resp.on_hover_text(label)
+    } else {
+        resp
+    }
+}
+
+fn sidebar_status_row(
+    ui: &mut egui::Ui,
+    dot_color: Color32,
+    text: &str,
+    p: &ThemePalette,
+) -> egui::Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 18.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(4), p.bg_hover);
+        }
+        let dot_pos = egui::pos2(rect.left() + 6.0, rect.center().y);
+        ui.painter().circle_filled(dot_pos, 3.0, dot_color);
+        let fg = if resp.hovered() {
+            p.text_primary
+        } else {
+            p.text_muted
+        };
+        let galley = ui.painter().layout(
+            text.to_string(),
+            egui::FontId::proportional(11.0),
+            fg,
+            (w - 18.0).max(40.0),
         );
-        let icon_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + pad_x + icon_sz * 0.5, rect.center().y),
-            Vec2::splat(icon_sz),
-        );
-        paint_icon(ui, icon_rect, icon, if selected { p.accent } else { fg });
-        let text_pos = egui::pos2(
-            icon_rect.right() + gap,
-            rect.center().y - galley.size().y * 0.5,
-        );
-        ui.painter().galley(text_pos, galley, fg);
+        let pos = egui::pos2(rect.left() + 14.0, rect.center().y - galley.size().y * 0.5);
+        ui.painter().with_clip_rect(rect).galley(pos, galley, fg);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -1051,6 +1225,16 @@ fn render_bottom_status_bar(
                     egui::vec2(left_max_w, 0.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
+                        let (dot_resp, dot_painter) =
+                            ui.allocate_painter(Vec2::splat(8.0), egui::Sense::hover());
+                        let dot_col = if progress >= 1.0 {
+                            p.success
+                        } else if progress > 0.0 {
+                            p.accent
+                        } else {
+                            p.text_dim
+                        };
+                        dot_painter.circle_filled(dot_resp.rect.center(), 3.0, dot_col);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(status_text).size(11.5).color(p.text_muted),
@@ -1066,9 +1250,9 @@ fn render_bottom_status_bar(
                             .strong()
                             .color(p.text_primary),
                     );
-                    bar_rect = themed_progress_bar(ui, progress, 136.0, 11.0, None, p).rect;
+                    bar_rect = themed_progress_bar(ui, progress, 136.0, 8.0, None, p).rect;
                     ui.label(
-                        RichText::new("Total Progress:")
+                        RichText::new("Total Progress")
                             .size(11.5)
                             .color(p.text_muted),
                     );
@@ -1102,7 +1286,7 @@ mod tests {
         });
 
         assert!((bar_rect.width() - 136.0).abs() < 0.5);
-        assert!((bar_rect.height() - 11.0).abs() < 0.5);
+        assert!((bar_rect.height() - 8.0).abs() < 0.5);
         assert!(
             bar_rect.right() < 920.0,
             "progress bar pushed off-screen: {:?}",
