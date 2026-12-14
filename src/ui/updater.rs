@@ -1,7 +1,8 @@
 use crate::icons::{icon_widget, VectorIcon};
 use crate::theme::{card_frame_compact, ThemePalette};
 use crate::ui::{
-    dot_status_pill, icon_button, icon_button_colored, section_header, themed_progress_bar,
+    dot_status_pill, icon_button, icon_button_colored, icon_button_sized, section_header,
+    themed_progress_bar,
 };
 use crate::updater::{
     relaunch_self_and_exit, ComponentStatus, FullUpdateSnapshot, UpdateComponent, APP_VERSION,
@@ -609,12 +610,15 @@ fn render_component_card_col(
         };
         if ui
             .add_enabled_ui(can_update, |ui| {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(inner_w, 32.0),
-                    egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                    |ui| icon_button_colored(ui, VectorIcon::Download, &btn_lbl, p, fill, fg),
+                icon_button_sized(
+                    ui,
+                    VectorIcon::Download,
+                    &btn_lbl,
+                    p,
+                    fill,
+                    fg,
+                    Some(inner_w),
                 )
-                .inner
             })
             .inner
             .clicked()

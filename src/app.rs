@@ -14,7 +14,7 @@ use crate::ui::logs::{render_logs_tab, LogsState};
 use crate::ui::queue::{render_queue_tab, QueueAction, QueueItemStatus, QueueState};
 use crate::ui::settings::{render_settings_tab, SettingsAction, SettingsState};
 use crate::ui::updater::{render_updater_tab, UpdaterAction, UpdaterState};
-use crate::ui::{icon_button, themed_progress_bar};
+use crate::ui::{icon_button, icon_button_sized, themed_progress_bar};
 use crate::updater::{
     cleanup_old_self_update_file, spawn_check_updates, spawn_update_components, UpdateComponent,
     UpdaterEvent, APP_VERSION,
@@ -619,224 +619,61 @@ impl eframe::App for YtMpegApp {
 
         let p = self.palette;
 
-        // Left Navigation Sidebar (Stitch design system)
+        // Left Navigation Sidebar (Stitch design system, top-down layout immune to overlap)
         let compact_rail = ctx.screen_rect().width() < 960.0;
         let sidebar_w = if compact_rail { 62.0 } else { 200.0 };
-        egui::SidePanel::left("left_nav_sidebar")
-            .resizable(false)
-            .exact_width(sidebar_w)
-            .frame(
-                egui::Frame::new()
-                    .fill(p.bg_sidebar)
-                    .stroke(egui::Stroke::new(1.0_f32, p.border))
-                    .inner_margin(egui::Margin::symmetric(
-                        if compact_rail { 8 } else { 10 },
-                        12,
-                    )),
+        let mut active_tab = self.active_tab;
+        let mut open_downloads = false;
+        let yt_dot = if self.updater.snapshot.ytdlp.is_missing {
+            p.danger
+        } else if self.updater.snapshot.ytdlp.update_available {
+            p.warning
+        } else {
+            p.success
+        };
+        let yt_lbl = format!("yt-dlp {}", self.ytdlp_badge_ver);
+        let ff_dot = if !self.ffmpeg_badge_ready {
+            p.danger
+        } else if self.updater.snapshot.ffmpeg.update_available {
+            p.warning
+        } else {
+            p.success
+        };
+        let ff_lbl = self.ffmpeg_badge_label.clone();
+        let (app_dot, app_lbl) = if self.updater.snapshot.app.update_available {
+            (
+                p.accent,
+                format!(
+                    "App v{APP_VERSION} -> v{}",
+                    self.updater.snapshot.app.latest_version
+                ),
             )
-            .show(ctx, |ui| {
-                ui.vertical(|ui| {
-                    // Top Brand Header
-                    if compact_rail {
-                        ui.vertical_centered(|ui| {
-                            if let Some(ref logo) = self.logo_texture {
-                                ui.image((logo.id(), Vec2::splat(30.0)));
-                            }
-                        });
-                    } else {
-                        ui.horizontal(|ui| {
-                            if let Some(ref logo) = self.logo_texture {
-                                ui.image((logo.id(), Vec2::splat(30.0)));
-                                ui.add_space(4.0);
-                            }
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.label(
-                                    RichText::new("YT-DLP & FFmpeg")
-                                        .size(13.5)
-                                        .strong()
-                                        .color(p.text_primary),
-                                );
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    ui.label(
-                                        RichText::new("yt-mpeg-gui").size(10.5).color(p.text_muted),
-                                    );
-                                    egui::Frame::new()
-                                        .fill(p.bg_card)
-                                        .stroke(egui::Stroke::new(1.0_f32, p.border))
-                                        .corner_radius(egui::CornerRadius::same(4))
-                                        .inner_margin(egui::Margin::symmetric(5, 1))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(format!("v{APP_VERSION}"))
-                                                    .size(9.5)
-                                                    .strong()
-                                                    .color(p.accent),
-                                            );
-                                        });
-                                });
-                            });
-                        });
-                    }
+        } else {
+            (p.accent, "App Up to Date".to_string())
+        };
 
-                    ui.add_space(14.0);
-
-                    // Primary Navigation
-                    for &tab in &[
-                        ActiveTab::Downloader,
-                        ActiveTab::Queue,
-                        ActiveTab::History,
-                        ActiveTab::Settings,
-                    ] {
-                        let selected = self.active_tab == tab;
-                        let count_badge = if tab == ActiveTab::Queue && !self.queue.items.is_empty()
-                        {
-                            Some(self.queue.items.len())
-                        } else {
-                            None
-                        };
-                        if sidebar_nav_button(
-                            ui,
-                            tab.icon(),
-                            tab.label(),
-                            selected,
-                            count_badge,
-                            compact_rail,
-                            &p,
-                        )
-                        .clicked()
-                        {
-                            self.active_tab = tab;
-                        }
-                        ui.add_space(3.0);
-                    }
-                });
-
-                // Bottom Pinned Utility Nav & Engine Status
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    // Pinned Engine Status Card
-                    if compact_rail {
-                        if icon_button(ui, VectorIcon::Folder, "", &p, None)
-                            .on_hover_text("Open download folder")
-                            .clicked()
-                        {
-                            let dir = PathBuf::from(&self.config.download_dir);
-                            let _ = std::fs::create_dir_all(&dir);
-                            let _ = open_path_in_os(&dir);
-                        }
-                    } else {
-                        egui::Frame::new()
-                            .fill(p.bg_card)
-                            .stroke(egui::Stroke::new(1.0_f32, p.border))
-                            .corner_radius(egui::CornerRadius::same(8))
-                            .inner_margin(egui::Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.vertical(|ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.spacing_mut().item_spacing.y = 5.0;
-
-                                    let yt_dot = if self.updater.snapshot.ytdlp.is_missing {
-                                        p.danger
-                                    } else if self.updater.snapshot.ytdlp.update_available {
-                                        p.warning
-                                    } else {
-                                        p.success
-                                    };
-                                    let yt_lbl = format!("yt-dlp {}", self.ytdlp_badge_ver);
-                                    if sidebar_status_row(ui, yt_dot, &yt_lbl, &p)
-                                        .on_hover_text("Click to manage yt-dlp updates")
-                                        .clicked()
-                                    {
-                                        self.active_tab = ActiveTab::Updates;
-                                    }
-
-                                    let ff_dot = if !self.ffmpeg_badge_ready {
-                                        p.danger
-                                    } else if self.updater.snapshot.ffmpeg.update_available {
-                                        p.warning
-                                    } else {
-                                        p.success
-                                    };
-                                    if sidebar_status_row(ui, ff_dot, &self.ffmpeg_badge_label, &p)
-                                        .on_hover_text("Click to manage FFmpeg updates")
-                                        .clicked()
-                                    {
-                                        self.active_tab = ActiveTab::Updates;
-                                    }
-
-                                    let (app_dot, app_lbl) =
-                                        if self.updater.snapshot.app.update_available {
-                                            (
-                                                p.accent,
-                                                format!(
-                                                    "App v{APP_VERSION} -> v{}",
-                                                    self.updater.snapshot.app.latest_version
-                                                ),
-                                            )
-                                        } else {
-                                            (p.accent, "App Up to Date".to_string())
-                                        };
-                                    if sidebar_status_row(ui, app_dot, &app_lbl, &p)
-                                        .on_hover_text("Open Updates / About")
-                                        .clicked()
-                                    {
-                                        self.active_tab = ActiveTab::Updates;
-                                    }
-
-                                    ui.add_space(2.0);
-                                    let full_w = ui.available_width();
-                                    if ui
-                                        .allocate_ui_with_layout(
-                                            Vec2::new(full_w, 30.0),
-                                            egui::Layout::centered_and_justified(
-                                                egui::Direction::LeftToRight,
-                                            ),
-                                            |ui| {
-                                                icon_button(
-                                                    ui,
-                                                    VectorIcon::Folder,
-                                                    "Open Downloads",
-                                                    &p,
-                                                    None,
-                                                )
-                                            },
-                                        )
-                                        .inner
-                                        .on_hover_text("Open download folder")
-                                        .clicked()
-                                    {
-                                        let dir = PathBuf::from(&self.config.download_dir);
-                                        let _ = std::fs::create_dir_all(&dir);
-                                        let _ = open_path_in_os(&dir);
-                                    }
-                                });
-                            });
-
-                        ui.add_space(8.0);
-                    }
-
-                    // Bottom Divider + Utility Navigation (bottom_up order: Updates then Logs)
-                    for &tab in &[ActiveTab::Updates, ActiveTab::Logs] {
-                        let selected = self.active_tab == tab;
-                        if sidebar_nav_button(
-                            ui,
-                            tab.icon(),
-                            tab.label(),
-                            selected,
-                            None,
-                            compact_rail,
-                            &p,
-                        )
-                        .clicked()
-                        {
-                            self.active_tab = tab;
-                        }
-                        ui.add_space(3.0);
-                    }
-                    ui.add(egui::Separator::default().spacing(6.0));
-                });
-            });
+        render_left_sidebar(
+            ctx,
+            sidebar_w,
+            compact_rail,
+            self.logo_texture.as_ref(),
+            self.queue.items.len(),
+            &yt_lbl,
+            yt_dot,
+            &ff_lbl,
+            ff_dot,
+            &app_lbl,
+            app_dot,
+            &mut active_tab,
+            &mut open_downloads,
+            &p,
+        );
+        self.active_tab = active_tab;
+        if open_downloads {
+            let dir = PathBuf::from(&self.config.download_dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = open_path_in_os(&dir);
+        }
 
         // Bottom Status Bar
         render_bottom_status_bar(ctx, &self.status_bar_text, self.status_bar_progress, &p);
@@ -1076,6 +913,236 @@ impl eframe::App for YtMpegApp {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+struct SidebarLayoutMetrics {
+    panel_rect: egui::Rect,
+    nav_rects: [egui::Rect; 6],
+    status_card_rect: egui::Rect,
+}
+
+impl Default for SidebarLayoutMetrics {
+    fn default() -> Self {
+        Self {
+            panel_rect: egui::Rect::NOTHING,
+            nav_rects: [egui::Rect::NOTHING; 6],
+            status_card_rect: egui::Rect::NOTHING,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_left_sidebar(
+    ctx: &egui::Context,
+    sidebar_w: f32,
+    compact_rail: bool,
+    logo_texture: Option<&TextureHandle>,
+    queue_len: usize,
+    yt_lbl: &str,
+    yt_dot: Color32,
+    ff_lbl: &str,
+    ff_dot: Color32,
+    app_lbl: &str,
+    app_dot: Color32,
+    active_tab: &mut ActiveTab,
+    open_downloads: &mut bool,
+    p: &ThemePalette,
+) -> SidebarLayoutMetrics {
+    let mut metrics = SidebarLayoutMetrics::default();
+    let bottom_h_id = egui::Id::new(if compact_rail {
+        "sidebar_bottom_h_compact"
+    } else {
+        "sidebar_bottom_h_full"
+    });
+    let prev_bottom_h = ctx
+        .data(|d| d.get_temp::<f32>(bottom_h_id))
+        .unwrap_or(if compact_rail { 126.0 } else { 222.0 });
+
+    egui::SidePanel::left("left_nav_sidebar")
+        .resizable(false)
+        .exact_width(sidebar_w)
+        .frame(
+            egui::Frame::new()
+                .fill(p.bg_sidebar)
+                .stroke(egui::Stroke::new(1.0_f32, p.border))
+                .inner_margin(egui::Margin::symmetric(
+                    if compact_rail { 8 } else { 10 },
+                    12,
+                )),
+        )
+        .show(ctx, |ui| {
+            metrics.panel_rect = ui.max_rect();
+
+            // Top Brand Header
+            if compact_rail {
+                ui.vertical_centered(|ui| {
+                    if let Some(logo) = logo_texture {
+                        ui.image((logo.id(), Vec2::splat(30.0)));
+                    }
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    if let Some(logo) = logo_texture {
+                        ui.image((logo.id(), Vec2::splat(30.0)));
+                        ui.add_space(4.0);
+                    }
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            RichText::new("YT-DLP & FFmpeg")
+                                .size(13.5)
+                                .strong()
+                                .color(p.text_primary),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.label(RichText::new("yt-mpeg-gui").size(10.5).color(p.text_muted));
+                            egui::Frame::new()
+                                .fill(p.bg_card)
+                                .stroke(egui::Stroke::new(1.0_f32, p.border))
+                                .corner_radius(egui::CornerRadius::same(4))
+                                .inner_margin(egui::Margin::symmetric(5, 1))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(format!("v{APP_VERSION}"))
+                                            .size(9.5)
+                                            .strong()
+                                            .color(p.accent),
+                                    );
+                                });
+                        });
+                    });
+                });
+            }
+
+            ui.add_space(14.0);
+
+            // Primary Navigation (Indices 0..4)
+            for (idx, &tab) in [
+                ActiveTab::Downloader,
+                ActiveTab::Queue,
+                ActiveTab::History,
+                ActiveTab::Settings,
+            ]
+            .iter()
+            .enumerate()
+            {
+                let selected = *active_tab == tab;
+                let count_badge = if tab == ActiveTab::Queue && queue_len > 0 {
+                    Some(queue_len)
+                } else {
+                    None
+                };
+                let resp = sidebar_nav_button(
+                    ui,
+                    tab.icon(),
+                    tab.label(),
+                    selected,
+                    count_badge,
+                    compact_rail,
+                    p,
+                );
+                metrics.nav_rects[idx] = resp.rect;
+                if resp.clicked() {
+                    *active_tab = tab;
+                }
+                ui.add_space(3.0);
+            }
+
+            // Explicit Spacer pushing utility nav & status card to the bottom without overlap
+            let spacer_h = (ui.available_height() - prev_bottom_h).max(10.0);
+            ui.add_space(spacer_h);
+
+            let bottom_start_y = ui.cursor().top();
+            ui.add(egui::Separator::default().spacing(6.0));
+
+            for (offset, &tab) in [ActiveTab::Logs, ActiveTab::Updates].iter().enumerate() {
+                let selected = *active_tab == tab;
+                let resp = sidebar_nav_button(
+                    ui,
+                    tab.icon(),
+                    tab.label(),
+                    selected,
+                    None,
+                    compact_rail,
+                    p,
+                );
+                metrics.nav_rects[4 + offset] = resp.rect;
+                if resp.clicked() {
+                    *active_tab = tab;
+                }
+                ui.add_space(3.0);
+            }
+
+            ui.add_space(5.0);
+
+            if compact_rail {
+                let resp = icon_button(ui, VectorIcon::Folder, "", p, None)
+                    .on_hover_text("Open download folder");
+                metrics.status_card_rect = resp.rect;
+                if resp.clicked() {
+                    *open_downloads = true;
+                }
+            } else {
+                metrics.status_card_rect = egui::Frame::new()
+                    .fill(p.bg_card)
+                    .stroke(egui::Stroke::new(1.0_f32, p.border))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 5.0;
+
+                        if sidebar_status_row(ui, yt_dot, yt_lbl, p)
+                            .on_hover_text("Click to manage yt-dlp updates")
+                            .clicked()
+                        {
+                            *active_tab = ActiveTab::Updates;
+                        }
+                        if sidebar_status_row(ui, ff_dot, ff_lbl, p)
+                            .on_hover_text("Click to manage FFmpeg updates")
+                            .clicked()
+                        {
+                            *active_tab = ActiveTab::Updates;
+                        }
+                        if sidebar_status_row(ui, app_dot, app_lbl, p)
+                            .on_hover_text("Open Updates / About")
+                            .clicked()
+                        {
+                            *active_tab = ActiveTab::Updates;
+                        }
+
+                        ui.add_space(2.0);
+                        let full_w = ui.available_width();
+                        if icon_button_sized(
+                            ui,
+                            VectorIcon::Folder,
+                            "Open Downloads",
+                            p,
+                            None,
+                            None,
+                            Some(full_w),
+                        )
+                        .on_hover_text("Open download folder")
+                        .clicked()
+                        {
+                            *open_downloads = true;
+                        }
+                    })
+                    .response
+                    .rect;
+            }
+
+            let measured_bottom_h = (ui.cursor().top() - bottom_start_y).max(80.0);
+            if (measured_bottom_h - prev_bottom_h).abs() > 1.0 {
+                ctx.request_repaint();
+            }
+            ctx.data_mut(|d| d.insert_temp(bottom_h_id, measured_bottom_h));
+        });
+
+    metrics
+}
+
 fn sidebar_nav_button(
     ui: &mut egui::Ui,
     icon: VectorIcon,
@@ -1294,5 +1361,69 @@ mod tests {
             "progress bar pushed off-screen: {:?}",
             bar_rect
         );
+    }
+
+    #[test]
+    fn left_sidebar_has_no_overlapping_nav_items_across_heights() {
+        for &(w, h) in &[(1220.0, 800.0), (1366.0, 700.0), (920.0, 640.0)] {
+            let ctx = egui::Context::default();
+            let palette = apply_theme(&ctx, ThemeAccent::DarkPurple);
+            let compact = w < 960.0;
+            let sidebar_w = if compact { 62.0 } else { 200.0 };
+            let mut active = ActiveTab::Downloader;
+            let mut open_dl = false;
+            let mut metrics = SidebarLayoutMetrics::default();
+
+            for _ in 0..3 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(w, h),
+                    )),
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw, |ctx| {
+                    metrics = render_left_sidebar(
+                        ctx,
+                        sidebar_w,
+                        compact,
+                        None,
+                        3,
+                        "yt-dlp v2026.12.12",
+                        palette.success,
+                        "FFmpeg: Ready",
+                        palette.success,
+                        "App Up to Date",
+                        palette.accent,
+                        &mut active,
+                        &mut open_dl,
+                        &palette,
+                    );
+                    render_bottom_status_bar(ctx, "Ready.", 0.0, &palette);
+                    egui::CentralPanel::default().show(ctx, |_| {});
+                });
+            }
+
+            for pair in metrics.nav_rects.windows(2) {
+                assert!(
+                    pair[0].bottom() <= pair[1].top(),
+                    "sidebar nav items overlapped at {w}x{h}: {:?} vs {:?}",
+                    pair[0],
+                    pair[1]
+                );
+            }
+            assert!(
+                metrics.nav_rects[5].bottom() <= metrics.status_card_rect.top(),
+                "Updates nav overlapped status card at {w}x{h}: {:?} vs {:?}",
+                metrics.nav_rects[5],
+                metrics.status_card_rect
+            );
+            assert!(
+                metrics.status_card_rect.bottom() <= metrics.panel_rect.bottom() + 1.0,
+                "status card overflowed sidebar bottom at {w}x{h}: {:?} vs {:?}",
+                metrics.status_card_rect,
+                metrics.panel_rect
+            );
+        }
     }
 }

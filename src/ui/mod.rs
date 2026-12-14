@@ -29,6 +29,18 @@ pub fn icon_button_colored(
     accent_fill: Option<Color32>,
     fg_override: Option<Color32>,
 ) -> Response {
+    icon_button_sized(ui, icon, label, p, accent_fill, fg_override, None)
+}
+
+pub fn icon_button_sized(
+    ui: &mut Ui,
+    icon: VectorIcon,
+    label: &str,
+    p: &ThemePalette,
+    accent_fill: Option<Color32>,
+    fg_override: Option<Color32>,
+    exact_width: Option<f32>,
+) -> Response {
     let text_color = fg_override.unwrap_or_else(|| {
         if accent_fill.is_some() {
             Color32::WHITE
@@ -45,8 +57,9 @@ pub fn icon_button_colored(
     let gap = if label.is_empty() { 0.0 } else { 7.0 };
     let pad_x = 12.0;
     let pad_y = 7.0;
+    let content_w = icon_size + gap + galley.size().x;
     let desired_size = Vec2::new(
-        pad_x * 2.0 + icon_size + gap + galley.size().x,
+        exact_width.unwrap_or(pad_x * 2.0 + content_w),
         (galley.size().y.max(icon_size) + pad_y * 2.0).max(32.0),
     );
 
@@ -97,8 +110,13 @@ pub fn icon_button_colored(
             p.text_muted.gamma_multiply(0.8)
         };
 
+        let start_x = if exact_width.is_some() {
+            rect.center().x - content_w * 0.5
+        } else {
+            rect.left() + pad_x
+        };
         let icon_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + pad_x + icon_size * 0.5, rect.center().y),
+            egui::pos2(start_x + icon_size * 0.5, rect.center().y),
             Vec2::splat(icon_size),
         );
         paint_icon(ui, icon_rect, icon, fg);
@@ -181,54 +199,71 @@ pub fn segmented_toggle<T: Copy + PartialEq>(
     accent_selected: bool,
 ) -> bool {
     let mut changed = false;
+    let font_id = egui::FontId::proportional(11.5);
+    let mut seg_widths = Vec::with_capacity(options.len());
+    for &(_, label) in options {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(label.to_string(), font_id.clone(), p.text_primary);
+        seg_widths.push(galley.size().x + 18.0);
+    }
+    let gap = 2.0_f32;
+    let total_inner_w =
+        seg_widths.iter().sum::<f32>() + gap * (options.len().saturating_sub(1) as f32);
+
     egui::Frame::new()
         .fill(p.bg_input)
         .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::same(2))
         .show(ui, |ui| {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for &(val, label) in options {
-                    let selected = *current == val;
-                    let fg = if selected {
-                        if accent_selected {
-                            p.accent_on
-                        } else {
-                            p.text_primary
-                        }
-                    } else {
-                        p.text_muted
-                    };
-                    let font_id = egui::FontId::proportional(11.5);
-                    let galley = ui.painter().layout_no_wrap(label.to_string(), font_id, fg);
-                    let desired = Vec2::new(galley.size().x + 18.0, 24.0);
-                    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-                    if ui.is_rect_visible(rect) {
-                        let bg = if selected {
+            ui.allocate_ui_with_layout(
+                Vec2::new(total_inner_w, 24.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (&(val, label), &seg_w) in options.iter().zip(seg_widths.iter()) {
+                        let selected = *current == val;
+                        let fg = if selected {
                             if accent_selected {
-                                p.accent
+                                p.accent_on
                             } else {
-                                p.bg_hover
+                                p.text_primary
                             }
-                        } else if resp.hovered() {
-                            p.bg_card_alt
                         } else {
-                            Color32::TRANSPARENT
+                            p.text_muted
                         };
-                        if bg != Color32::TRANSPARENT {
-                            ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+                        let galley =
+                            ui.painter()
+                                .layout_no_wrap(label.to_string(), font_id.clone(), fg);
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(seg_w, 24.0), Sense::click());
+                        if ui.is_rect_visible(rect) {
+                            let bg = if selected {
+                                if accent_selected {
+                                    p.accent
+                                } else {
+                                    p.bg_hover
+                                }
+                            } else if resp.hovered() {
+                                p.bg_card_alt
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            if bg != Color32::TRANSPARENT {
+                                ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+                            }
+                            let text_pos = rect.center() - galley.size() * 0.5;
+                            ui.painter().galley(text_pos, galley, fg);
                         }
-                        let text_pos = rect.center() - galley.size() * 0.5;
-                        ui.painter().galley(text_pos, galley, fg);
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if resp.clicked() && !selected {
+                            *current = val;
+                            changed = true;
+                        }
                     }
-                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if resp.clicked() && !selected {
-                        *current = val;
-                        changed = true;
-                    }
-                }
-            });
+                },
+            );
         });
     changed
 }
