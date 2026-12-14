@@ -732,83 +732,85 @@ impl eframe::App for YtMpegApp {
                             .corner_radius(egui::CornerRadius::same(8))
                             .inner_margin(egui::Margin::same(10))
                             .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.spacing_mut().item_spacing.y = 5.0;
+                                ui.vertical(|ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.spacing_mut().item_spacing.y = 5.0;
 
-                                let yt_dot = if self.updater.snapshot.ytdlp.is_missing {
-                                    p.danger
-                                } else if self.updater.snapshot.ytdlp.update_available {
-                                    p.warning
-                                } else {
-                                    p.success
-                                };
-                                let yt_lbl = format!("yt-dlp {}", self.ytdlp_badge_ver);
-                                if sidebar_status_row(ui, yt_dot, &yt_lbl, &p)
-                                    .on_hover_text("Click to manage yt-dlp updates")
-                                    .clicked()
-                                {
-                                    self.active_tab = ActiveTab::Updates;
-                                }
-
-                                let ff_dot = if !self.ffmpeg_badge_ready {
-                                    p.danger
-                                } else if self.updater.snapshot.ffmpeg.update_available {
-                                    p.warning
-                                } else {
-                                    p.success
-                                };
-                                if sidebar_status_row(ui, ff_dot, &self.ffmpeg_badge_label, &p)
-                                    .on_hover_text("Click to manage FFmpeg updates")
-                                    .clicked()
-                                {
-                                    self.active_tab = ActiveTab::Updates;
-                                }
-
-                                let (app_dot, app_lbl) =
-                                    if self.updater.snapshot.app.update_available {
-                                        (
-                                            p.accent,
-                                            format!(
-                                                "App v{APP_VERSION} -> v{}",
-                                                self.updater.snapshot.app.latest_version
-                                            ),
-                                        )
+                                    let yt_dot = if self.updater.snapshot.ytdlp.is_missing {
+                                        p.danger
+                                    } else if self.updater.snapshot.ytdlp.update_available {
+                                        p.warning
                                     } else {
-                                        (p.accent, "App Up to Date".to_string())
+                                        p.success
                                     };
-                                if sidebar_status_row(ui, app_dot, &app_lbl, &p)
-                                    .on_hover_text("Open Updates / About")
-                                    .clicked()
-                                {
-                                    self.active_tab = ActiveTab::Updates;
-                                }
+                                    let yt_lbl = format!("yt-dlp {}", self.ytdlp_badge_ver);
+                                    if sidebar_status_row(ui, yt_dot, &yt_lbl, &p)
+                                        .on_hover_text("Click to manage yt-dlp updates")
+                                        .clicked()
+                                    {
+                                        self.active_tab = ActiveTab::Updates;
+                                    }
 
-                                ui.add_space(2.0);
-                                let full_w = ui.available_width();
-                                if ui
-                                    .allocate_ui_with_layout(
-                                        Vec2::new(full_w, 30.0),
-                                        egui::Layout::centered_and_justified(
-                                            egui::Direction::LeftToRight,
-                                        ),
-                                        |ui| {
-                                            icon_button(
-                                                ui,
-                                                VectorIcon::Folder,
-                                                "Open Downloads",
-                                                &p,
-                                                None,
+                                    let ff_dot = if !self.ffmpeg_badge_ready {
+                                        p.danger
+                                    } else if self.updater.snapshot.ffmpeg.update_available {
+                                        p.warning
+                                    } else {
+                                        p.success
+                                    };
+                                    if sidebar_status_row(ui, ff_dot, &self.ffmpeg_badge_label, &p)
+                                        .on_hover_text("Click to manage FFmpeg updates")
+                                        .clicked()
+                                    {
+                                        self.active_tab = ActiveTab::Updates;
+                                    }
+
+                                    let (app_dot, app_lbl) =
+                                        if self.updater.snapshot.app.update_available {
+                                            (
+                                                p.accent,
+                                                format!(
+                                                    "App v{APP_VERSION} -> v{}",
+                                                    self.updater.snapshot.app.latest_version
+                                                ),
                                             )
-                                        },
-                                    )
-                                    .inner
-                                    .on_hover_text("Open download folder")
-                                    .clicked()
-                                {
-                                    let dir = PathBuf::from(&self.config.download_dir);
-                                    let _ = std::fs::create_dir_all(&dir);
-                                    let _ = open_path_in_os(&dir);
-                                }
+                                        } else {
+                                            (p.accent, "App Up to Date".to_string())
+                                        };
+                                    if sidebar_status_row(ui, app_dot, &app_lbl, &p)
+                                        .on_hover_text("Open Updates / About")
+                                        .clicked()
+                                    {
+                                        self.active_tab = ActiveTab::Updates;
+                                    }
+
+                                    ui.add_space(2.0);
+                                    let full_w = ui.available_width();
+                                    if ui
+                                        .allocate_ui_with_layout(
+                                            Vec2::new(full_w, 30.0),
+                                            egui::Layout::centered_and_justified(
+                                                egui::Direction::LeftToRight,
+                                            ),
+                                            |ui| {
+                                                icon_button(
+                                                    ui,
+                                                    VectorIcon::Folder,
+                                                    "Open Downloads",
+                                                    &p,
+                                                    None,
+                                                )
+                                            },
+                                        )
+                                        .inner
+                                        .on_hover_text("Open download folder")
+                                        .clicked()
+                                    {
+                                        let dir = PathBuf::from(&self.config.download_dir);
+                                        let _ = std::fs::create_dir_all(&dir);
+                                        let _ = open_path_in_os(&dir);
+                                    }
+                                });
                             });
 
                         ui.add_space(8.0);

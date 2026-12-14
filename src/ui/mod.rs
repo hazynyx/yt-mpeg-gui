@@ -91,7 +91,11 @@ pub fn icon_button_colored(
             egui::StrokeKind::Middle,
         );
 
-        let fg = if enabled { text_color } else { p.text_dim };
+        let fg = if enabled {
+            text_color
+        } else {
+            p.text_muted.gamma_multiply(0.8)
+        };
 
         let icon_rect = egui::Rect::from_center_size(
             egui::pos2(rect.left() + pad_x + icon_size * 0.5, rect.center().y),
@@ -183,7 +187,7 @@ pub fn segmented_toggle<T: Copy + PartialEq>(
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::same(2))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for &(val, label) in options {
                     let selected = *current == val;
