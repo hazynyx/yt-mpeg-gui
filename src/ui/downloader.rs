@@ -1,13 +1,14 @@
 use crate::config::AppConfig;
-use crate::icons::{icon_widget, VectorIcon};
+use crate::icons::VectorIcon;
 use crate::paths::{open_path_in_os, show_in_file_manager};
 use crate::theme::{card_frame, ThemePalette};
 use crate::ui::{
-    format_bytes, format_duration, format_speed, format_views, icon_button, status_badge,
-    themed_progress_bar,
+    dot_status_pill, format_bytes, format_duration, format_speed, format_views, icon_button,
+    icon_button_colored, section_header, segmented_toggle, status_badge, themed_progress_bar,
+    toggle_chip,
 };
 use crate::ytdlp::{allocate_task_id, DownloadMode, DownloadTask, MediaInfo};
-use egui::{Color32, RichText, ScrollArea, TextureHandle, Ui};
+use egui::{Color32, CornerRadius, RichText, ScrollArea, Stroke, TextureHandle, Ui, Vec2};
 use std::path::Path;
 
 pub enum DownloaderAction {
@@ -20,9 +21,9 @@ pub enum DownloaderAction {
 }
 
 pub const VIDEO_QUALITIES: &[(&str, &str)] = &[
-    ("best", "Best Quality (Auto-merged)"),
-    ("2160p", "4K Ultra HD (2160p)"),
-    ("1440p", "2K Quad HD (1440p)"),
+    ("best", "Best Quality (Auto)"),
+    ("2160p", "4K UHD (2160p)"),
+    ("1440p", "2K QHD (1440p)"),
     ("1080p", "1080p Full HD"),
     ("720p", "720p HD"),
     ("480p", "480p SD"),
@@ -47,7 +48,7 @@ pub const AUDIO_CODECS: &[(&str, &str)] = &[
 ];
 
 pub const AUDIO_BITRATES: &[(&str, &str)] = &[
-    ("320k", "320 kbps (High Quality)"),
+    ("320k", "320 kbps (High)"),
     ("256k", "256 kbps"),
     ("192k", "192 kbps (Standard)"),
     ("128k", "128 kbps (Compact)"),
@@ -217,27 +218,22 @@ fn render_downloader_tab_inner(
         .show(ui, |ui| {
             let total_w = ui.available_width();
 
-            // 1. Enter Media URL
+            // 1. Top URL Bar Card
             card1_rect = card_frame(p)
                 .show(ui, |ui| {
                     let inner_w = ui.available_width();
                     ui.set_min_width(inner_w);
-                    ui.label(
-                        RichText::new("1. Enter Media URL")
-                            .size(13.5)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui.add_space(6.0);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    section_header(ui, VectorIcon::Link, "Enter Media URL", p);
+
                     ui.horizontal(|ui| {
-                        let btn_reserve = if state.is_analyzing { 218.0 } else { 212.0 };
-                        let input_w = (inner_w - btn_reserve).max(180.0);
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut state.url_input)
-                                .hint_text(
-                                    "https://www.youtube.com/watch?v=... or any supported media link",
-                                )
-                                .desired_width(input_w),
+                        let btn_reserve = if state.is_analyzing { 226.0 } else { 220.0 };
+                        let input_w = (inner_w - btn_reserve).max(160.0);
+                        let resp = ui.add_sized(
+                            [input_w, 32.0],
+                            egui::TextEdit::singleline(&mut state.url_input).hint_text(
+                                "https://www.youtube.com/watch?v=... or any supported media link",
+                            ),
                         );
                         if resp.lost_focus()
                             && ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -250,7 +246,7 @@ fn render_downloader_tab_inner(
                             ));
                         }
 
-                        if icon_button(ui, VectorIcon::Plus, "Paste", p, None)
+                        if icon_button(ui, VectorIcon::Copy, "Paste", p, None)
                             .on_hover_text("Paste URL from clipboard and analyze")
                             .clicked()
                         {
@@ -275,12 +271,13 @@ fn render_downloader_tab_inner(
                         };
                         if ui
                             .add_enabled_ui(!state.is_analyzing && !state.is_downloading, |ui| {
-                                icon_button(
+                                icon_button_colored(
                                     ui,
                                     VectorIcon::Search,
                                     analyze_lbl,
                                     p,
-                                    Some(p.accent_border),
+                                    Some(p.accent),
+                                    Some(p.accent_on),
                                 )
                             })
                             .inner
@@ -300,19 +297,19 @@ fn render_downloader_tab_inner(
                 .response
                 .rect;
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
 
-            // 2. Link Information (left) & 3. Download Options (right)
-            if total_w >= 780.0 {
+            // 2. Balanced Two-Column Grid: Link Information (left) & Download Options (right)
+            if total_w >= 700.0 {
                 let gap = ui.spacing().item_spacing.x;
-                let left_w = ((total_w - gap) * 0.44).clamp(350.0, 540.0);
-                let right_w = (total_w - gap - left_w).max(360.0);
+                let left_w = ((total_w - gap) * 0.45).clamp(320.0, 520.0);
+                let right_w = (total_w - gap - left_w).max(320.0);
                 let row_id = ui.make_persistent_id("downloader_mid_row_heights");
                 let prev = ui
                     .ctx()
                     .data(|d| d.get_temp::<MidRowHeights>(row_id))
                     .unwrap_or_default();
-                let target_min_inner_h = prev.card2_natural.max(prev.card3_natural).max(180.0);
+                let target_min_inner_h = prev.card2_natural.max(prev.card3_natural).max(240.0);
                 let mut c2_nat = 0.0_f32;
                 let mut c3_nat = 0.0_f32;
 
@@ -352,7 +349,7 @@ fn render_downloader_tab_inner(
                     card2_natural: c2_nat,
                     card3_natural: c3_nat,
                 };
-                let next_target = next.card2_natural.max(next.card3_natural).max(180.0);
+                let next_target = next.card2_natural.max(next.card3_natural).max(240.0);
                 if (next_target - target_min_inner_h).abs() > 1.0 {
                     ui.ctx().request_repaint();
                 }
@@ -360,7 +357,7 @@ fn render_downloader_tab_inner(
             } else {
                 let (r2, _) = render_link_info_card(ui, state, p, None);
                 card2_rect = r2;
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 let (r3, _, opt_act) = render_download_options_card(ui, state, p, None);
                 card3_rect = r3;
                 if let Some(a) = opt_act {
@@ -368,18 +365,19 @@ fn render_downloader_tab_inner(
                 }
             }
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
 
-            // Action Buttons Bar
+            // 3. Action Toolbar Row
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled_ui(!state.is_downloading && !state.is_analyzing, |ui| {
-                        icon_button(
+                        icon_button_colored(
                             ui,
                             VectorIcon::Download,
                             "Start Download Now",
                             p,
-                            Some(Color32::from_rgb(30, 112, 56)),
+                            Some(p.cta_primary),
+                            Some(p.cta_primary_on),
                         )
                     })
                     .inner
@@ -393,14 +391,19 @@ fn render_downloader_tab_inner(
                     }
                 }
 
-                let (pause_icon, pause_lbl, pause_bg) = if state.is_paused {
-                    (VectorIcon::Play, "Resume", Color32::from_rgb(2, 132, 199))
+                let (pause_icon, pause_lbl, pause_bg, pause_fg) = if state.is_paused {
+                    (
+                        VectorIcon::Play,
+                        "Resume",
+                        Some(p.accent),
+                        Some(p.accent_on),
+                    )
                 } else {
-                    (VectorIcon::Pause, "Pause", Color32::from_rgb(161, 98, 7))
+                    (VectorIcon::Pause, "Pause", None, None)
                 };
                 if ui
                     .add_enabled_ui(state.is_downloading, |ui| {
-                        icon_button(ui, pause_icon, pause_lbl, p, Some(pause_bg))
+                        icon_button_colored(ui, pause_icon, pause_lbl, p, pause_bg, pause_fg)
                     })
                     .inner
                     .clicked()
@@ -439,20 +442,44 @@ fn render_downloader_tab_inner(
                 }
             });
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
 
-            // 4. Progress
+            // 4. Execution & Progress Card
             card4_rect = card_frame(p)
                 .show(ui, |ui| {
                     let inner_w = ui.available_width();
                     ui.set_min_width(inner_w);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+
                     ui.horizontal(|ui| {
+                        let (dot_r, dot_p) =
+                            ui.allocate_painter(Vec2::splat(10.0), egui::Sense::hover());
+                        let dot_col = if state.is_paused {
+                            p.warning
+                        } else if state.last_completed_file.is_some() && !state.is_downloading {
+                            p.success
+                        } else if state.is_downloading {
+                            p.accent
+                        } else {
+                            p.text_dim
+                        };
+                        dot_p.circle_filled(dot_r.rect.center(), 3.5, dot_col);
                         ui.label(
-                            RichText::new("4. Progress")
+                            RichText::new("Execution & Progress")
                                 .size(13.5)
                                 .strong()
                                 .color(p.text_primary),
                         );
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&state.progress_status)
+                                    .size(12.0)
+                                    .color(dot_col),
+                            )
+                            .truncate(),
+                        );
+
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let item_txt = if state.is_downloading {
                                 "Item: 1 / 1"
@@ -461,50 +488,34 @@ fn render_downloader_tab_inner(
                             } else {
                                 "Item: 0 / 0"
                             };
-                            ui.label(RichText::new(item_txt).color(p.text_muted).size(12.0));
+                            status_badge(ui, item_txt, p.text_muted, p.bg_input, p.border);
                         });
                     });
 
-                    ui.add_space(4.0);
-                    ui.add(
-                        egui::Label::new(RichText::new(&state.progress_status).strong().color(
-                            if state.is_paused {
-                                p.warning
-                            } else if state.last_completed_file.is_some() && !state.is_downloading {
-                                p.success
-                            } else {
-                                p.accent
-                            },
-                        ))
-                        .wrap(),
-                    );
-
-                    ui.add_space(4.0);
                     let frac = (state.progress_percent / 100.0).clamp(0.0, 1.0);
-                    let pct_txt = format!("{:.1}%", state.progress_percent);
-                    themed_progress_bar(ui, frac, inner_w, 18.0, Some(&pct_txt), p);
+                    themed_progress_bar(ui, frac, inner_w, 10.0, None, p);
 
-                    ui.add_space(6.0);
+                    let pct_str = format!("{:.1}%", state.progress_percent);
                     let speed_str = if state.is_paused {
-                        "Speed: 0.0 KB/s (Paused)".to_string()
+                        "0.0 KB/s (Paused)".to_string()
                     } else {
-                        format!("Speed: {}", format_speed(state.progress_speed))
+                        format_speed(state.progress_speed)
                     };
                     let eta_str = if state.is_paused {
-                        "ETA: Paused".to_string()
+                        "ETA Paused".to_string()
                     } else if state.progress_eta > 0 {
-                        format!("ETA: {}", format_duration(state.progress_eta))
+                        format!("ETA {}", format_duration(state.progress_eta))
                     } else {
-                        "ETA: --:--".to_string()
+                        "ETA --:--".to_string()
                     };
                     let size_str = if state.progress_total > 0 {
                         format!(
-                            "Size: {} / {}",
+                            "{} / {}",
                             format_bytes(state.progress_downloaded),
                             format_bytes(state.progress_total)
                         )
                     } else {
-                        format!("Size: {}", format_bytes(state.progress_downloaded))
+                        format_bytes(state.progress_downloaded)
                     };
 
                     let completed_file = state
@@ -514,12 +525,19 @@ fn render_downloader_tab_inner(
                         .cloned();
 
                     if let Some(ref completed) = completed_file {
-                        if inner_w >= 580.0 {
+                        if inner_w >= 560.0 {
                             ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&pct_str)
+                                        .strong()
+                                        .color(p.text_primary)
+                                        .size(12.0),
+                                );
+                                ui.add_space(12.0);
                                 ui.label(RichText::new(&speed_str).color(p.text_muted).size(12.0));
-                                ui.add_space(16.0);
+                                ui.add_space(12.0);
                                 ui.label(RichText::new(&eta_str).color(p.text_muted).size(12.0));
-                                ui.add_space(16.0);
+                                ui.add_space(12.0);
                                 ui.label(RichText::new(&size_str).color(p.text_muted).size(12.0));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
@@ -536,12 +554,13 @@ fn render_downloader_tab_inner(
                                             let _ = show_in_file_manager(Path::new(completed));
                                         }
                                         if Path::new(completed).is_file()
-                                            && icon_button(
+                                            && icon_button_colored(
                                                 ui,
                                                 VectorIcon::Play,
                                                 "Open File",
                                                 p,
-                                                Some(p.accent_border),
+                                                Some(p.accent),
+                                                Some(p.accent_on),
                                             )
                                             .clicked()
                                         {
@@ -552,20 +571,28 @@ fn render_downloader_tab_inner(
                             });
                         } else {
                             ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(&pct_str)
+                                        .strong()
+                                        .color(p.text_primary)
+                                        .size(12.0),
+                                );
+                                ui.add_space(12.0);
                                 ui.label(RichText::new(&speed_str).color(p.text_muted).size(12.0));
-                                ui.add_space(16.0);
+                                ui.add_space(12.0);
                                 ui.label(RichText::new(&eta_str).color(p.text_muted).size(12.0));
-                                ui.add_space(16.0);
+                                ui.add_space(12.0);
                                 ui.label(RichText::new(&size_str).color(p.text_muted).size(12.0));
                             });
                             ui.horizontal_wrapped(|ui| {
                                 if Path::new(completed).is_file()
-                                    && icon_button(
+                                    && icon_button_colored(
                                         ui,
                                         VectorIcon::Play,
                                         "Open File",
                                         p,
-                                        Some(p.accent_border),
+                                        Some(p.accent),
+                                        Some(p.accent_on),
                                     )
                                     .clicked()
                                 {
@@ -580,16 +607,22 @@ fn render_downloader_tab_inner(
                         }
                     } else {
                         ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(&pct_str)
+                                    .strong()
+                                    .color(p.text_primary)
+                                    .size(12.0),
+                            );
+                            ui.add_space(12.0);
                             ui.label(RichText::new(&speed_str).color(p.text_muted).size(12.0));
-                            ui.add_space(16.0);
+                            ui.add_space(12.0);
                             ui.label(RichText::new(&eta_str).color(p.text_muted).size(12.0));
-                            ui.add_space(16.0);
+                            ui.add_space(12.0);
                             ui.label(RichText::new(&size_str).color(p.text_muted).size(12.0));
                         });
                     }
 
                     if let Some(ref completed) = completed_file {
-                        ui.add_space(4.0);
                         status_badge(
                             ui,
                             &format!("Saved: {completed}"),
@@ -625,216 +658,170 @@ fn render_link_info_card(
         .show(ui, |ui| {
             let inner_w = ui.available_width();
             ui.set_min_width(inner_w);
-            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.set_max_width(inner_w);
+            ui.spacing_mut().item_spacing.y = 6.0;
             let top_y = ui.cursor().top();
             if let Some(mh) = min_inner_h {
                 ui.set_min_height(mh);
             }
 
+            let (title, uploader, dur, status_lbl, status_fg, status_bg, status_bd, views, max_q) =
+                if state.is_analyzing {
+                    (
+                        "Fetching media metadata...".to_string(),
+                        "--".to_string(),
+                        "--:--".to_string(),
+                        "Analyzing".to_string(),
+                        p.warning,
+                        p.warning_bg,
+                        p.warning,
+                        "--".to_string(),
+                        "Detecting...".to_string(),
+                    )
+                } else if let Some(ref err) = state.analyze_error {
+                    (
+                        format!("Error: {}", err.lines().next().unwrap_or("Unavailable")),
+                        "--".to_string(),
+                        "--:--".to_string(),
+                        "Error".to_string(),
+                        p.danger,
+                        p.danger_bg,
+                        p.danger,
+                        "--".to_string(),
+                        "Unavailable".to_string(),
+                    )
+                } else if let Some(ref info) = state.media_info {
+                    let dur_s = if info.duration > 0 {
+                        format_duration(info.duration)
+                    } else if !info.duration_string.is_empty() {
+                        info.duration_string.clone()
+                    } else {
+                        "--:--".to_string()
+                    };
+                    let fmt_s = if let Some(top) = info.formats.first() {
+                        top.resolution.clone()
+                    } else {
+                        "Auto".to_string()
+                    };
+                    (
+                        info.title.clone(),
+                        info.uploader.clone(),
+                        dur_s,
+                        "Ready".to_string(),
+                        p.success,
+                        p.success_bg,
+                        p.success,
+                        format_views(info.view_count),
+                        fmt_s,
+                    )
+                } else {
+                    (
+                        "Enter a media URL above and click Analyze Link".to_string(),
+                        "No channel loaded".to_string(),
+                        "--:--".to_string(),
+                        "Idle".to_string(),
+                        p.accent,
+                        p.accent_soft,
+                        p.accent_border,
+                        "--".to_string(),
+                        "Auto".to_string(),
+                    )
+                };
+
+            // Card Header with codec badge & dot status pill
             ui.horizontal(|ui| {
                 ui.set_min_height(28.0);
-                ui.label(
-                    RichText::new("2. Link Information")
-                        .size(13.5)
-                        .strong()
-                        .color(p.text_primary),
-                );
+                section_header(ui, VectorIcon::Info, "Link Information", p);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    dot_status_pill(ui, &status_lbl, status_fg, status_fg, status_bg, status_bd);
+                    status_badge(ui, &max_q, p.accent, p.bg_input, p.border);
+                });
             });
-            ui.add_space(2.0);
 
-            let (title, uploader, dur, avail_txt, avail_col, views, max_q) = if state.is_analyzing {
-                (
-                    "Fetching media metadata...".to_string(),
-                    "--".to_string(),
-                    "--".to_string(),
-                    "Analyzing media...".to_string(),
-                    p.warning,
-                    "--".to_string(),
-                    "--".to_string(),
-                )
-            } else if let Some(ref err) = state.analyze_error {
-                (
-                    "Analysis failed".to_string(),
-                    "--".to_string(),
-                    "--".to_string(),
-                    format!("Error: {}", err.lines().next().unwrap_or("Unavailable")),
-                    p.danger,
-                    "--".to_string(),
-                    "--".to_string(),
-                )
-            } else if let Some(ref info) = state.media_info {
-                let dur_s = if info.duration > 0 {
-                    format_duration(info.duration)
-                } else if !info.duration_string.is_empty() {
-                    info.duration_string.clone()
-                } else {
-                    "--".to_string()
-                };
-                let fmt_s = if let Some(top) = info.formats.first() {
-                    format!("{} ({} streams)", top.resolution, info.formats.len())
-                } else {
-                    "Auto Extracted".to_string()
-                };
-                (
-                    info.title.clone(),
-                    info.uploader.clone(),
-                    dur_s,
-                    "Available (Stream Ready)".to_string(),
-                    p.success,
-                    format_views(info.view_count),
-                    fmt_s,
-                )
-            } else {
-                (
-                    "--".to_string(),
-                    "--".to_string(),
-                    "--".to_string(),
-                    "Idle / Ready".to_string(),
-                    p.accent,
-                    "--".to_string(),
-                    "--".to_string(),
-                )
-            };
-
-            let thumb_w: f32 = if inner_w >= 430.0 { 172.0 } else { 144.0 };
-            let thumb_h = (thumb_w * 9.0 / 16.0).round();
-            let thumb_size = egui::vec2(thumb_w, thumb_h);
-            let spacing_x = ui.spacing().item_spacing.x;
-            let meta_w = (inner_w - thumb_w - spacing_x).max(160.0);
-
-            ui.horizontal_top(|ui| {
-                // Thumbnail preview box
-                egui::Frame::new()
-                    .fill(p.bg_input)
-                    .stroke(egui::Stroke::new(1.0_f32, p.border))
-                    .corner_radius(egui::CornerRadius::same(6))
-                    .show(ui, |ui| {
-                        ui.set_min_size(thumb_size);
-                        ui.set_max_size(thumb_size);
-                        if let Some(ref tex) = state.thumbnail_texture {
-                            let tex_size = tex.size_vec2();
-                            let scale = (thumb_size.x / tex_size.x)
-                                .min(thumb_size.y / tex_size.y)
-                                .min(1.0);
-                            let draw_size = tex_size * scale;
-                            ui.centered_and_justified(|ui| {
-                                ui.image((tex.id(), draw_size));
-                            });
-                        } else {
-                            ui.centered_and_justified(|ui| {
-                                let txt = if state.is_analyzing {
-                                    "Analyzing..."
-                                } else if !state.thumbnail_loading_url.is_empty() {
-                                    "Loading preview..."
-                                } else {
-                                    "No Thumbnail"
-                                };
-                                ui.label(RichText::new(txt).color(p.text_muted).size(11.5));
-                            });
-                        }
-                    });
-
-                ui.allocate_ui_with_layout(
-                    egui::vec2(meta_w, 0.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        let col_gap = ui.spacing().item_spacing.x;
-                        let col1_w = ((meta_w - col_gap) * 0.54).max(75.0);
-                        let col2_w = (meta_w - col_gap - col1_w).max(75.0);
-
-                        ui.horizontal_top(|ui| {
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(col1_w, 0.0),
-                                egui::Layout::top_down(egui::Align::LEFT),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                    ui.label(RichText::new("Title").size(11.0).color(p.text_muted));
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&title).strong().color(p.text_primary),
-                                        )
-                                        .wrap(),
-                                    );
-                                    ui.add_space(3.0);
-                                    ui.label(
-                                        RichText::new("Uploader / Channel")
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&uploader).color(p.text_primary),
-                                        )
-                                        .wrap(),
-                                    );
-                                    ui.add_space(3.0);
-                                    ui.label(
-                                        RichText::new("Duration").size(11.0).color(p.text_muted),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(RichText::new(&dur).color(p.text_primary))
-                                            .wrap(),
-                                    );
-                                },
-                            );
-
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(col2_w, 0.0),
-                                egui::Layout::top_down(egui::Align::LEFT),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                    ui.label(
-                                        RichText::new("Availability")
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&avail_txt).strong().color(avail_col),
-                                        )
-                                        .wrap(),
-                                    );
-                                    ui.add_space(3.0);
-                                    ui.label(
-                                        RichText::new("Views / Stats")
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&views).color(p.text_primary),
-                                        )
-                                        .wrap(),
-                                    );
-                                    ui.add_space(3.0);
-                                    ui.label(
-                                        RichText::new("Max Quality Detected")
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&max_q).color(p.text_primary),
-                                        )
-                                        .wrap(),
-                                    );
-                                },
-                            );
+            // 16:9 Media Thumbnail Preview Box with overlaid duration pill
+            let thumb_w = (inner_w - 2.0).max(120.0);
+            let thumb_h = (thumb_w * 9.0 / 16.0).clamp(124.0, 178.0);
+            let thumb_size = Vec2::new(thumb_w, thumb_h);
+            let thumb_resp = egui::Frame::new()
+                .fill(p.bg_input)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .corner_radius(CornerRadius::same(8))
+                .show(ui, |ui| {
+                    ui.set_min_size(thumb_size);
+                    ui.set_max_size(thumb_size);
+                    if let Some(ref tex) = state.thumbnail_texture {
+                        let tex_size = tex.size_vec2();
+                        let scale = (thumb_size.x / tex_size.x)
+                            .min(thumb_size.y / tex_size.y)
+                            .min(1.0);
+                        let draw_size = tex_size * scale;
+                        ui.centered_and_justified(|ui| {
+                            ui.image((tex.id(), draw_size));
                         });
-                    },
+                    } else {
+                        ui.centered_and_justified(|ui| {
+                            let txt = if state.is_analyzing {
+                                "Analyzing media..."
+                            } else if !state.thumbnail_loading_url.is_empty() {
+                                "Loading thumbnail..."
+                            } else {
+                                "No Thumbnail Preview"
+                            };
+                            ui.label(RichText::new(txt).color(p.text_dim).size(12.0));
+                        });
+                    }
+                })
+                .response;
+
+            // Paint overlaid bottom-right duration pill on thumbnail frame
+            if ui.is_rect_visible(thumb_resp.rect) {
+                let d_galley = ui.painter().layout_no_wrap(
+                    dur.clone(),
+                    egui::FontId::proportional(10.5),
+                    p.text_primary,
                 );
+                let pill_size = d_galley.size() + Vec2::new(12.0, 6.0);
+                let pill_pos = egui::pos2(
+                    thumb_resp.rect.right() - pill_size.x - 8.0,
+                    thumb_resp.rect.bottom() - pill_size.y - 8.0,
+                );
+                let pill_rect = egui::Rect::from_min_size(pill_pos, pill_size);
+                ui.painter().rect(
+                    pill_rect,
+                    CornerRadius::same(5),
+                    p.bg_input.gamma_multiply(0.92),
+                    Stroke::new(1.0_f32, p.border),
+                    egui::StrokeKind::Middle,
+                );
+                ui.painter().galley(
+                    pill_rect.center() - d_galley.size() * 0.5,
+                    d_galley,
+                    p.text_primary,
+                );
+            }
+
+            // Title & Compact Metadata Row
+            ui.add(
+                egui::Label::new(RichText::new(&title).size(13.5).strong().color(
+                    if state.media_info.is_some() {
+                        p.text_primary
+                    } else {
+                        p.text_muted
+                    },
+                ))
+                .wrap(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.label(RichText::new(&uploader).size(11.5).color(p.text_muted));
+                ui.label(RichText::new("|").size(11.5).color(p.border_subtle));
+                ui.label(RichText::new(&views).size(11.5).color(p.text_muted));
             });
 
             if let Some(ref info) = state.media_info {
                 if !info.formats.is_empty() {
-                    ui.add_space(2.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new("Detected Resolutions:")
-                                .size(11.0)
-                                .color(p.text_muted),
-                        );
-                        for f in info.formats.iter().take(7) {
+                        for f in info.formats.iter().take(6) {
                             let target_q = match f.height {
                                 h if h >= 2160 => "2160p",
                                 h if h >= 1440 => "1440p",
@@ -852,38 +839,32 @@ fn render_link_info_card(
                         }
                     });
                 }
-
-                if info.is_playlist {
-                    ui.add_space(2.0);
-                    egui::Frame::new()
-                        .fill(p.warning_bg)
-                        .stroke(egui::Stroke::new(1.0_f32, p.warning))
-                        .corner_radius(egui::CornerRadius::same(6))
-                        .inner_margin(egui::Margin::symmetric(10, 5))
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Playlist detected ({} items):",
-                                        info.entry_count
-                                    ))
-                                    .strong()
-                                    .color(p.warning),
-                                );
-                                ui.radio_value(
-                                    &mut state.download_playlist,
-                                    false,
-                                    "Single Video Only",
-                                );
-                                ui.radio_value(
-                                    &mut state.download_playlist,
-                                    true,
-                                    "Download Entire Playlist",
-                                );
-                            });
-                        });
-                }
             }
+
+            ui.add(egui::Separator::default().spacing(4.0));
+
+            // Source Mode Segmented Toggle (Single Video / Playlist)
+            ui.horizontal(|ui| {
+                let source_lbl = if let Some(ref info) = state.media_info {
+                    if info.is_playlist {
+                        format!("Source Mode ({} items)", info.entry_count)
+                    } else {
+                        "Source Mode".to_string()
+                    }
+                } else {
+                    "Source Mode".to_string()
+                };
+                ui.label(RichText::new(source_lbl).size(11.5).color(p.text_muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    segmented_toggle(
+                        ui,
+                        &mut state.download_playlist,
+                        &[(false, "Single Video"), (true, "Playlist")],
+                        p,
+                        false,
+                    );
+                });
+            });
 
             natural_h = (ui.cursor().top() - top_y - ui.spacing().item_spacing.y).max(0.0);
         })
@@ -906,158 +887,147 @@ fn render_download_options_card(
         .show(ui, |ui| {
             let inner_w = ui.available_width();
             ui.set_min_width(inner_w);
-            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.set_max_width(inner_w);
+            ui.spacing_mut().item_spacing.y = 7.0;
             let top_y = ui.cursor().top();
             if let Some(mh) = min_inner_h {
                 ui.set_min_height(mh);
             }
 
-            ui.horizontal(|ui| {
-                ui.set_min_height(28.0);
-                ui.label(
-                    RichText::new("3. Download Options")
-                        .size(13.5)
-                        .strong()
-                        .color(p.text_primary),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(ui, VectorIcon::Settings, "Advanced Options...", p, None)
-                        .clicked()
-                    {
-                        action = Some(DownloaderAction::OpenSettings);
-                    }
+            // Header with segmented Video / Audio toggle
+            let mode_icon = if state.mode == DownloadMode::Video {
+                VectorIcon::Video
+            } else {
+                VectorIcon::Audio
+            };
+            if inner_w >= 435.0 {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(28.0);
+                    section_header(ui, mode_icon, "Download Options", p);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        segmented_toggle(
+                            ui,
+                            &mut state.mode,
+                            &[
+                                (DownloadMode::Video, "Video Download"),
+                                (DownloadMode::Audio, "Audio Extraction"),
+                            ],
+                            p,
+                            true,
+                        );
+                    });
                 });
-            });
-            ui.add_space(2.0);
-
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().interact_size.y = 22.0;
-                ui.label(
-                    RichText::new("Download Type:")
-                        .strong()
-                        .color(p.text_primary),
+            } else {
+                ui.horizontal(|ui| {
+                    section_header(ui, mode_icon, "Download Options", p);
+                });
+                segmented_toggle(
+                    ui,
+                    &mut state.mode,
+                    &[
+                        (DownloadMode::Video, "Video Download"),
+                        (DownloadMode::Audio, "Audio Extraction"),
+                    ],
+                    p,
+                    true,
                 );
-                ui.add_space(4.0);
-                icon_widget(ui, VectorIcon::Video, 15.0, p.accent);
-                if ui
-                    .radio(state.mode == DownloadMode::Video, "Video Download")
-                    .clicked()
-                {
-                    state.mode = DownloadMode::Video;
-                }
-                ui.add_space(4.0);
-                icon_widget(ui, VectorIcon::Audio, 15.0, p.success);
-                if ui
-                    .radio(state.mode == DownloadMode::Audio, "Audio Extraction")
-                    .clicked()
-                {
-                    state.mode = DownloadMode::Audio;
-                }
-            });
+            }
+
+            // 2-Column Aligned Dropdowns
+            let col_gap = 10.0;
+            let two_cols = inner_w >= 460.0;
+            let col_w = if two_cols {
+                ((inner_w - col_gap) * 0.5).max(140.0)
+            } else {
+                inner_w
+            };
 
             if state.mode == DownloadMode::Video {
-                let single_row = inner_w >= 555.0;
-                if single_row {
+                if two_cols {
                     ui.horizontal(|ui| {
-                        ui.label("Video Resolution:");
-                        egui::ComboBox::from_id_salt("dl_video_quality")
-                            .selected_text(label_for(VIDEO_QUALITIES, &state.video_quality))
-                            .show_ui(ui, |ui| {
-                                for &(k, lbl) in VIDEO_QUALITIES {
-                                    ui.selectable_value(
-                                        &mut state.video_quality,
-                                        k.to_string(),
-                                        lbl,
-                                    );
-                                }
-                            });
-
-                        ui.add_space(8.0);
-                        ui.label("Video Container:");
-                        egui::ComboBox::from_id_salt("dl_video_container")
-                            .selected_text(label_for(VIDEO_CONTAINERS, &state.video_format))
-                            .show_ui(ui, |ui| {
-                                for &(k, lbl) in VIDEO_CONTAINERS {
-                                    ui.selectable_value(
-                                        &mut state.video_format,
-                                        k.to_string(),
-                                        lbl,
-                                    );
-                                }
-                            });
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(col_w, 0.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.label(
+                                    RichText::new("Video Resolution")
+                                        .size(11.0)
+                                        .color(p.text_muted),
+                                );
+                                egui::ComboBox::from_id_salt("dl_video_quality")
+                                    .width((col_w - 6.0).max(120.0))
+                                    .selected_text(label_for(VIDEO_QUALITIES, &state.video_quality))
+                                    .show_ui(ui, |ui| {
+                                        for &(k, lbl) in VIDEO_QUALITIES {
+                                            ui.selectable_value(
+                                                &mut state.video_quality,
+                                                k.to_string(),
+                                                lbl,
+                                            );
+                                        }
+                                    });
+                            },
+                        );
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(col_w, 0.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.label(RichText::new("Container").size(11.0).color(p.text_muted));
+                                egui::ComboBox::from_id_salt("dl_video_container")
+                                    .width((col_w - 6.0).max(120.0))
+                                    .selected_text(label_for(VIDEO_CONTAINERS, &state.video_format))
+                                    .show_ui(ui, |ui| {
+                                        for &(k, lbl) in VIDEO_CONTAINERS {
+                                            ui.selectable_value(
+                                                &mut state.video_format,
+                                                k.to_string(),
+                                                lbl,
+                                            );
+                                        }
+                                    });
+                            },
+                        );
                     });
                 } else {
-                    egui::Grid::new("dl_video_opts_grid")
-                        .num_columns(2)
-                        .spacing([10.0, 5.0])
-                        .show(ui, |ui| {
-                            ui.label("Video Resolution:");
-                            egui::ComboBox::from_id_salt("dl_video_quality")
-                                .selected_text(label_for(VIDEO_QUALITIES, &state.video_quality))
-                                .show_ui(ui, |ui| {
-                                    for &(k, lbl) in VIDEO_QUALITIES {
-                                        ui.selectable_value(
-                                            &mut state.video_quality,
-                                            k.to_string(),
-                                            lbl,
-                                        );
-                                    }
-                                });
-                            ui.end_row();
-
-                            ui.label("Video Container:");
-                            egui::ComboBox::from_id_salt("dl_video_container")
-                                .selected_text(label_for(VIDEO_CONTAINERS, &state.video_format))
-                                .show_ui(ui, |ui| {
-                                    for &(k, lbl) in VIDEO_CONTAINERS {
-                                        ui.selectable_value(
-                                            &mut state.video_format,
-                                            k.to_string(),
-                                            lbl,
-                                        );
-                                    }
-                                });
-                            ui.end_row();
+                    ui.label(
+                        RichText::new("Video Resolution")
+                            .size(11.0)
+                            .color(p.text_muted),
+                    );
+                    egui::ComboBox::from_id_salt("dl_video_quality")
+                        .width(inner_w)
+                        .selected_text(label_for(VIDEO_QUALITIES, &state.video_quality))
+                        .show_ui(ui, |ui| {
+                            for &(k, lbl) in VIDEO_QUALITIES {
+                                ui.selectable_value(&mut state.video_quality, k.to_string(), lbl);
+                            }
+                        });
+                    ui.label(RichText::new("Container").size(11.0).color(p.text_muted));
+                    egui::ComboBox::from_id_salt("dl_video_container")
+                        .width(inner_w)
+                        .selected_text(label_for(VIDEO_CONTAINERS, &state.video_format))
+                        .show_ui(ui, |ui| {
+                            for &(k, lbl) in VIDEO_CONTAINERS {
+                                ui.selectable_value(&mut state.video_format, k.to_string(), lbl);
+                            }
                         });
                 }
-            } else {
-                let single_row = inner_w >= 575.0;
-                if single_row {
-                    ui.horizontal(|ui| {
-                        ui.label("Audio Format / Codec:");
-                        egui::ComboBox::from_id_salt("dl_audio_codec")
-                            .selected_text(label_for(AUDIO_CODECS, &state.audio_format))
-                            .show_ui(ui, |ui| {
-                                for &(k, lbl) in AUDIO_CODECS {
-                                    ui.selectable_value(
-                                        &mut state.audio_format,
-                                        k.to_string(),
-                                        lbl,
-                                    );
-                                }
-                            });
-
-                        ui.add_space(8.0);
-                        ui.label("Audio Quality / Bitrate:");
-                        egui::ComboBox::from_id_salt("dl_audio_bitrate")
-                            .selected_text(label_for(AUDIO_BITRATES, &state.audio_bitrate))
-                            .show_ui(ui, |ui| {
-                                for &(k, lbl) in AUDIO_BITRATES {
-                                    ui.selectable_value(
-                                        &mut state.audio_bitrate,
-                                        k.to_string(),
-                                        lbl,
-                                    );
-                                }
-                            });
-                    });
-                } else {
-                    egui::Grid::new("dl_audio_opts_grid")
-                        .num_columns(2)
-                        .spacing([10.0, 5.0])
-                        .show(ui, |ui| {
-                            ui.label("Audio Format / Codec:");
+            } else if two_cols {
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(col_w, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.label(
+                                RichText::new("Audio Format / Codec")
+                                    .size(11.0)
+                                    .color(p.text_muted),
+                            );
                             egui::ComboBox::from_id_salt("dl_audio_codec")
+                                .width((col_w - 6.0).max(120.0))
                                 .selected_text(label_for(AUDIO_CODECS, &state.audio_format))
                                 .show_ui(ui, |ui| {
                                     for &(k, lbl) in AUDIO_CODECS {
@@ -1068,10 +1038,20 @@ fn render_download_options_card(
                                         );
                                     }
                                 });
-                            ui.end_row();
-
-                            ui.label("Audio Quality / Bitrate:");
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(col_w, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.label(
+                                RichText::new("Audio Quality / Bitrate")
+                                    .size(11.0)
+                                    .color(p.text_muted),
+                            );
                             egui::ComboBox::from_id_salt("dl_audio_bitrate")
+                                .width((col_w - 6.0).max(120.0))
                                 .selected_text(label_for(AUDIO_BITRATES, &state.audio_bitrate))
                                 .show_ui(ui, |ui| {
                                     for &(k, lbl) in AUDIO_BITRATES {
@@ -1082,47 +1062,122 @@ fn render_download_options_card(
                                         );
                                     }
                                 });
-                            ui.end_row();
-                        });
-                }
+                        },
+                    );
+                });
+            } else {
+                ui.label(
+                    RichText::new("Audio Format / Codec")
+                        .size(11.0)
+                        .color(p.text_muted),
+                );
+                egui::ComboBox::from_id_salt("dl_audio_codec")
+                    .width(inner_w)
+                    .selected_text(label_for(AUDIO_CODECS, &state.audio_format))
+                    .show_ui(ui, |ui| {
+                        for &(k, lbl) in AUDIO_CODECS {
+                            ui.selectable_value(&mut state.audio_format, k.to_string(), lbl);
+                        }
+                    });
+                ui.label(
+                    RichText::new("Audio Quality / Bitrate")
+                        .size(11.0)
+                        .color(p.text_muted),
+                );
+                egui::ComboBox::from_id_salt("dl_audio_bitrate")
+                    .width(inner_w)
+                    .selected_text(label_for(AUDIO_BITRATES, &state.audio_bitrate))
+                    .show_ui(ui, |ui| {
+                        for &(k, lbl) in AUDIO_BITRATES {
+                            ui.selectable_value(&mut state.audio_bitrate, k.to_string(), lbl);
+                        }
+                    });
             }
 
-            ui.horizontal(|ui| {
-                ui.label("Output Folder:");
-                let edit_w = (ui.available_width() - 50.0).max(100.0);
-                ui.add(egui::TextEdit::singleline(&mut state.download_dir).desired_width(edit_w));
-                if icon_button(ui, VectorIcon::Folder, "", p, None)
-                    .on_hover_text("Choose output folder")
-                    .clicked()
-                {
-                    let mut dlg = rfd::FileDialog::new();
-                    if Path::new(&state.download_dir).is_dir() {
-                        dlg = dlg.set_directory(&state.download_dir);
+            // Output Folder
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.label(
+                    RichText::new("Output Folder")
+                        .size(11.0)
+                        .color(p.text_muted),
+                );
+                ui.horizontal(|ui| {
+                    let edit_w = (inner_w - 46.0).max(100.0);
+                    ui.add_sized(
+                        [edit_w, 30.0],
+                        egui::TextEdit::singleline(&mut state.download_dir),
+                    );
+                    if icon_button(ui, VectorIcon::Folder, "", p, None)
+                        .on_hover_text("Choose output folder")
+                        .clicked()
+                    {
+                        let mut dlg = rfd::FileDialog::new();
+                        if Path::new(&state.download_dir).is_dir() {
+                            dlg = dlg.set_directory(&state.download_dir);
+                        }
+                        if let Some(dir) = dlg.pick_folder() {
+                            state.download_dir = dir.to_string_lossy().into_owned();
+                        }
                     }
-                    if let Some(dir) = dlg.pick_folder() {
-                        state.download_dir = dir.to_string_lossy().into_owned();
-                    }
-                }
+                });
             });
 
-            ui.horizontal(|ui| {
-                ui.label("Filename Template:");
-                let edit_w = (ui.available_width() - 10.0).max(100.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.filename_template).desired_width(edit_w),
+            // Filename Template
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.label(
+                    RichText::new("Filename Template")
+                        .size(11.0)
+                        .color(p.text_muted),
+                );
+                ui.add_sized(
+                    [inner_w, 30.0],
+                    egui::TextEdit::singleline(&mut state.filename_template),
                 );
             });
 
-            ui.add_space(1.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().interact_size.y = 20.0;
-                ui.checkbox(&mut state.embed_thumbnail, "Embed Thumbnail");
-                ui.checkbox(&mut state.embed_metadata, "Embed Metadata");
-                ui.checkbox(&mut state.embed_chapters, "Chapters");
-                ui.add_enabled_ui(state.mode == DownloadMode::Video, |ui| {
-                    ui.checkbox(&mut state.embed_subtitles, "Embed Subtitles");
+            // Pill Toggle Chips (explicit rows so they never overflow inner_w)
+            if inner_w >= 390.0 {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    toggle_chip(ui, &mut state.embed_thumbnail, "Embed Thumbnail", p);
+                    toggle_chip(ui, &mut state.embed_metadata, "Embed Metadata", p);
+                    toggle_chip(ui, &mut state.embed_chapters, "Chapters", p);
                 });
-                ui.checkbox(&mut state.add_to_queue_on_error, "Add to Queue if errors");
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add_enabled_ui(state.mode == DownloadMode::Video, |ui| {
+                        toggle_chip(ui, &mut state.embed_subtitles, "Subtitles", p);
+                    });
+                    toggle_chip(ui, &mut state.add_to_queue_on_error, "Queue on Error", p);
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    toggle_chip(ui, &mut state.embed_thumbnail, "Embed Thumbnail", p);
+                    toggle_chip(ui, &mut state.embed_metadata, "Embed Metadata", p);
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    toggle_chip(ui, &mut state.embed_chapters, "Chapters", p);
+                    ui.add_enabled_ui(state.mode == DownloadMode::Video, |ui| {
+                        toggle_chip(ui, &mut state.embed_subtitles, "Subtitles", p);
+                    });
+                });
+                ui.horizontal(|ui| {
+                    toggle_chip(ui, &mut state.add_to_queue_on_error, "Queue on Error", p);
+                });
+            }
+
+            ui.add(egui::Separator::default().spacing(4.0));
+
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button(ui, VectorIcon::Tune, "Advanced Options", p, None).clicked() {
+                        action = Some(DownloaderAction::OpenSettings);
+                    }
+                });
             });
 
             natural_h = (ui.cursor().top() - top_y - ui.spacing().item_spacing.y).max(0.0);
@@ -1144,7 +1199,7 @@ mod tests {
         panel_size: egui::Vec2,
     ) -> DownloaderLayoutMetrics {
         let ctx = egui::Context::default();
-        let palette = crate::theme::apply_theme(&ctx, ThemeAccent::DarkPurple);
+        let palette = crate::theme::apply_theme(&ctx, ThemeAccent::DarkCyan);
         let mut metrics = None;
 
         for _ in 0..2 {
@@ -1157,7 +1212,7 @@ mod tests {
                     .frame(
                         egui::Frame::new()
                             .fill(palette.bg_app)
-                            .inner_margin(egui::Margin::same(14)),
+                            .inner_margin(egui::Margin::same(16)),
                     )
                     .show(ctx, |ui| {
                         let (_, m) = render_downloader_tab_inner(ui, state, &palette);
@@ -1174,7 +1229,7 @@ mod tests {
         window_size: egui::Vec2,
     ) -> (DownloaderLayoutMetrics, egui::Rect) {
         let ctx = egui::Context::default();
-        let palette = crate::theme::apply_theme(&ctx, ThemeAccent::DarkPurple);
+        let palette = crate::theme::apply_theme(&ctx, ThemeAccent::DarkCyan);
         let mut metrics = None;
         let mut central_rect = egui::Rect::NOTHING;
 
@@ -1184,80 +1239,26 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(raw, |ctx| {
-                egui::TopBottomPanel::top("top_header_panel")
+                let compact = ctx.screen_rect().width() < 980.0;
+                let sidebar_w = if compact { 64.0 } else { 210.0 };
+                egui::SidePanel::left("left_nav_sidebar")
+                    .resizable(false)
+                    .exact_width(sidebar_w)
                     .frame(
                         egui::Frame::new()
-                            .fill(palette.bg_header)
-                            .stroke(egui::Stroke::new(1.0_f32, palette.border))
-                            .inner_margin(egui::Margin::symmetric(14, 10)),
+                            .fill(palette.bg_sidebar)
+                            .stroke(Stroke::new(1.0_f32, palette.border))
+                            .inner_margin(egui::Margin::symmetric(12, 14)),
                     )
                     .show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new("YT-DLP & FFmpeg GUI Studio")
-                                        .size(15.5)
-                                        .strong(),
-                                );
-                                ui.label(
-                                    RichText::new("Native Rust Media Downloader & Processor")
-                                        .size(11.0),
-                                );
-                            });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    crate::ui::clickable_badge(
-                                        ui,
-                                        "App v2.0.1",
-                                        palette.text_muted,
-                                        palette.bg_card,
-                                        palette.border,
-                                    );
-                                    crate::ui::clickable_badge(
-                                        ui,
-                                        "FFmpeg: Ready",
-                                        palette.success,
-                                        palette.success_bg,
-                                        palette.success,
-                                    );
-                                    crate::ui::clickable_badge(
-                                        ui,
-                                        "yt-dlp v2026.12.06",
-                                        palette.success,
-                                        palette.success_bg,
-                                        palette.success,
-                                    );
-                                    icon_button(
-                                        ui,
-                                        VectorIcon::Folder,
-                                        "Downloads",
-                                        &palette,
-                                        None,
-                                    );
-                                },
-                            );
-                        });
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for lbl in [
-                                "Downloader",
-                                "Batch Queue",
-                                "History",
-                                "Settings",
-                                "Logs",
-                                "Updates / About",
-                            ] {
-                                let _ = ui.button(lbl);
-                            }
-                        });
+                        ui.label("YT-DLP & FFmpeg");
                     });
 
                 egui::TopBottomPanel::bottom("bottom_status_panel")
                     .frame(
                         egui::Frame::new()
                             .fill(palette.bg_header)
-                            .stroke(egui::Stroke::new(1.0_f32, palette.border))
+                            .stroke(Stroke::new(1.0_f32, palette.border))
                             .inner_margin(egui::Margin::symmetric(14, 6)),
                     )
                     .show(ctx, |ui| {
@@ -1267,8 +1268,8 @@ mod tests {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     ui.label(RichText::new("0.0%").size(11.5).strong());
-                                    themed_progress_bar(ui, 0.0, 136.0, 11.0, None, &palette);
-                                    ui.label(RichText::new("Total Progress:").size(11.5));
+                                    themed_progress_bar(ui, 0.0, 136.0, 8.0, None, &palette);
+                                    ui.label(RichText::new("Total Progress").size(11.5));
                                 },
                             );
                         });
@@ -1278,7 +1279,7 @@ mod tests {
                     .frame(
                         egui::Frame::new()
                             .fill(palette.bg_app)
-                            .inner_margin(egui::Margin::same(14)),
+                            .inner_margin(egui::Margin::same(16)),
                     )
                     .show(ctx, |ui| {
                         central_rect = ui.available_rect_before_wrap();
@@ -1297,7 +1298,7 @@ mod tests {
         for &mode in &[DownloadMode::Video, DownloadMode::Audio] {
             let mut state = DownloaderState::from_config(&cfg);
             state.mode = mode;
-            let (m, central) = run_full_window_layout_pass(&mut state, egui::vec2(1140.0, 780.0));
+            let (m, central) = run_full_window_layout_pass(&mut state, egui::vec2(1220.0, 800.0));
 
             assert!(
                 m.card2_rect.right() < m.card3_rect.left(),
@@ -1333,7 +1334,7 @@ mod tests {
             );
             assert!(
                 m.card4_rect.bottom() <= central.bottom(),
-                "expected Card 4 to fit inside 1140x780 window ({mode:?}), got bottom={} > central.bottom={}",
+                "expected Card 4 to fit inside 1220x800 window ({mode:?}), got bottom={} > central.bottom={}",
                 m.card4_rect.bottom(),
                 central.bottom()
             );
@@ -1345,12 +1346,11 @@ mod tests {
         let cfg = AppConfig::default();
         for &mode in &[DownloadMode::Video, DownloadMode::Audio] {
             for &(w, h) in &[
+                (1220.0, 800.0),
                 (1140.0, 780.0),
-                (1100.0, 760.0),
-                (1086.0, 740.0),
-                (1060.0, 720.0),
-                (1046.0, 700.0),
-                (1020.0, 680.0),
+                (1080.0, 740.0),
+                (1000.0, 700.0),
+                (960.0, 680.0),
                 (920.0, 640.0),
             ] {
                 let mut state = DownloaderState::from_config(&cfg);
@@ -1425,7 +1425,7 @@ mod tests {
                 let raw = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(1140.0, 620.0),
+                        egui::vec2(1010.0, 740.0),
                     )),
                     ..Default::default()
                 };
@@ -1434,7 +1434,7 @@ mod tests {
                         .frame(
                             egui::Frame::new()
                                 .fill(palette.bg_app)
-                                .inner_margin(egui::Margin::same(14)),
+                                .inner_margin(egui::Margin::same(16)),
                         )
                         .show(ctx, |ui| {
                             let (_, m) = render_downloader_tab_inner(ui, st, &palette);
@@ -1453,7 +1453,7 @@ mod tests {
             m_pop.card3_rect.height()
         );
         assert!(
-            m_pop.card4_rect.right() <= 1140.0,
+            m_pop.card4_rect.right() <= 1010.0,
             "populated Card 4 overflowed width: {:?}",
             m_pop.card4_rect
         );
@@ -1462,7 +1462,7 @@ mod tests {
         state.last_completed_file = None;
         let m_cleared = run_ctx(&mut state);
         assert!(
-            m_cleared.card2_rect.height() < m_pop.card2_rect.height() - 40.0,
+            m_cleared.card2_rect.height() < m_pop.card2_rect.height() - 10.0,
             "Card 2 height should shrink when media_info is cleared: pop={}, cleared={}",
             m_pop.card2_rect.height(),
             m_cleared.card2_rect.height()
@@ -1527,16 +1527,16 @@ mod tests {
             ..Default::default()
         });
 
-        let m_min = run_layout_pass(&mut state, egui::vec2(920.0, 600.0));
+        let m_min = run_layout_pass(&mut state, egui::vec2(856.0, 640.0));
         assert!(m_min.card2_rect.right() < m_min.card3_rect.left());
         assert!(
-            m_min.card3_rect.right() <= 920.0,
-            "card3 overflowed 920px viewport: card2={:?}, card3={:?}",
+            m_min.card3_rect.right() <= 856.0,
+            "card3 overflowed 856px panel: card2={:?}, card3={:?}",
             m_min.card2_rect,
             m_min.card3_rect
         );
 
-        let m_narrow = run_layout_pass(&mut state, egui::vec2(700.0, 600.0));
+        let m_narrow = run_layout_pass(&mut state, egui::vec2(640.0, 600.0));
         assert!(
             m_narrow.card3_rect.top() > m_narrow.card2_rect.bottom(),
             "expected narrow viewport to stack Card 3 below Card 2: card2={:?}, card3={:?}",

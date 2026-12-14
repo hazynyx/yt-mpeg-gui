@@ -316,37 +316,6 @@ pub fn status_badge(
         .response
 }
 
-pub fn clickable_badge(
-    ui: &mut Ui,
-    text: &str,
-    fg: Color32,
-    bg: Color32,
-    border: Color32,
-) -> Response {
-    let font_id = egui::FontId::proportional(11.0);
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font_id, fg);
-    let pad = Vec2::new(9.0, 4.0);
-    let desired = galley.size() + pad * 2.0;
-    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
-    if ui.is_rect_visible(rect) {
-        let fill = if response.hovered() {
-            bg.gamma_multiply(1.25)
-        } else {
-            bg
-        };
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(6),
-            fill,
-            Stroke::new(1.0_f32, if response.hovered() { fg } else { border }),
-            egui::StrokeKind::Middle,
-        );
-        let text_pos = rect.center() - galley.size() * 0.5;
-        ui.painter().galley(text_pos, galley, fg);
-    }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 pub fn themed_progress_bar(
     ui: &mut Ui,
     fraction: f32,
