@@ -620,8 +620,8 @@ impl eframe::App for YtMpegApp {
         let p = self.palette;
 
         // Left Navigation Sidebar (Stitch design system)
-        let compact_rail = ctx.screen_rect().width() < 980.0;
-        let sidebar_w = if compact_rail { 64.0 } else { 210.0 };
+        let compact_rail = ctx.screen_rect().width() < 960.0;
+        let sidebar_w = if compact_rail { 62.0 } else { 200.0 };
         egui::SidePanel::left("left_nav_sidebar")
             .resizable(false)
             .exact_width(sidebar_w)
@@ -630,8 +630,8 @@ impl eframe::App for YtMpegApp {
                     .fill(p.bg_sidebar)
                     .stroke(egui::Stroke::new(1.0_f32, p.border))
                     .inner_margin(egui::Margin::symmetric(
-                        if compact_rail { 8 } else { 12 },
-                        14,
+                        if compact_rail { 8 } else { 10 },
+                        12,
                     )),
             )
             .show(ctx, |ui| {
@@ -844,7 +844,7 @@ impl eframe::App for YtMpegApp {
             .frame(
                 egui::Frame::new()
                     .fill(p.bg_app)
-                    .inner_margin(egui::Margin::same(16)),
+                    .inner_margin(egui::Margin::same(12)),
             )
             .show(ctx, |ui| match self.active_tab {
                 ActiveTab::Downloader => {

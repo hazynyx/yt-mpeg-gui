@@ -143,3 +143,11 @@ pub fn card_frame(p: &ThemePalette) -> egui::Frame {
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::same(14))
 }
+
+pub fn card_frame_compact(p: &ThemePalette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.bg_card)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::same(11))
+}
